@@ -1,5 +1,7 @@
 """HTTP request and response DTOs for the FastAPI serving layer."""
 
+from datetime import datetime
+
 from pydantic import BaseModel, Field
 
 
@@ -75,3 +77,28 @@ class EmbeddingPointDTO(BaseModel):
     cuisine: str
     x: float
     y: float
+
+
+class CreateOrderRequest(BaseModel):
+    """Payload for POST /orders."""
+
+    user_id: str = Field(min_length=1, examples=["u_0001"])
+    restaurant_id: str = Field(min_length=1, examples=["r_0001"])
+    order_value: float = Field(gt=0.0, examples=[55.0])
+
+
+class OrderDTO(BaseModel):
+    """Serialized online order record."""
+
+    order_id: str
+    user_id: str
+    restaurant_id: str
+    order_value: float
+    created_at: datetime
+
+
+class CreateOrderResponse(BaseModel):
+    """Response returned after recording an order and refreshing user features."""
+
+    order: OrderDTO
+    updated_user: UserSummaryDTO

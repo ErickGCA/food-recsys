@@ -8,7 +8,13 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Protocol, runtime_checkable
 
-from food_recsys.domain.entities import DatasetBundle, Recommendation, Restaurant, User
+from food_recsys.domain.entities import (
+    DatasetBundle,
+    Order,
+    Recommendation,
+    Restaurant,
+    User,
+)
 
 
 @runtime_checkable
@@ -36,6 +42,15 @@ class RestaurantRepository(Protocol):
     def get_by_ids(self, restaurant_ids: Sequence[str]) -> list[Restaurant]: ...
 
     def list_all(self) -> list[Restaurant]: ...
+
+
+@runtime_checkable
+class OrderRepository(Protocol):
+    """Operational persistence port for online Order events (e.g., PostgreSQL)."""
+
+    def create(self, order: Order) -> None: ...
+
+    def list_by_user(self, user_id: str) -> list[Order]: ...
 
 
 @runtime_checkable

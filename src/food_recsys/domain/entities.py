@@ -65,6 +65,18 @@ class Recommendation(BaseModel):
     score: float = Field(description="Cosine similarity / relevance score from retrieval.")
 
 
+class Order(BaseModel):
+    """Represents an online order recorded via the API write path."""
+
+    model_config = ConfigDict(frozen=True)
+
+    order_id: str = Field(min_length=1)
+    user_id: str = Field(min_length=1)
+    restaurant_id: str = Field(min_length=1)
+    order_value: float = Field(gt=0.0, description="Monetary value of the order.")
+    created_at: datetime = Field(description="UTC timestamp when the order was placed.")
+
+
 class DatasetBundle(BaseModel):
     """Canonical container emitted by any DatasetSource adapter (Mock or Real)."""
 

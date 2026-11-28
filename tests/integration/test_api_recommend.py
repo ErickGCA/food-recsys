@@ -3,6 +3,7 @@
 from fastapi.testclient import TestClient
 
 from food_recsys.api.app import create_app
+from food_recsys.application.order_service import OrderService
 from food_recsys.application.recommend_service import RecommendService
 from food_recsys.infrastructure.data.mock_food_dataset import (
     MockDatasetConfig,
@@ -15,6 +16,7 @@ from food_recsys.infrastructure.storage.postgres_models import (
     init_schema,
 )
 from food_recsys.infrastructure.storage.postgres_repositories import (
+    PostgresOrderRepository,
     PostgresRestaurantRepository,
     PostgresUserRepository,
 )
@@ -46,6 +48,7 @@ def _build_test_client() -> TestClient:
     init_schema(engine)
     user_repo = PostgresUserRepository(engine)
     rest_repo = PostgresRestaurantRepository(engine)
+    order_repo = PostgresOrderRepository(engine)
     user_repo.upsert_many(bundle.users)
     rest_repo.upsert_many(bundle.restaurants)
 
@@ -54,15 +57,27 @@ def _build_test_client() -> TestClient:
     faiss_index = FaissVectorIndex(dimension=16)
     faiss_index.add(item_ids, item_vecs)
 
+    feature_store = RedisFeatureStore(client=_FakeRedis())
     service = RecommendService(
         user_repo=user_repo,
         restaurant_repo=rest_repo,
-        feature_store=RedisFeatureStore(client=_FakeRedis()),
+        feature_store=feature_store,
         query_encoder=query_encoder,
         vector_index=faiss_index,
         ranker=trained.ranker,
     )
-    return TestClient(create_app(service_provider=lambda: service))
+    order_service = OrderService(
+        order_repo=order_repo,
+        user_repo=user_repo,
+        restaurant_repo=rest_repo,
+        feature_store=feature_store,
+    )
+    return TestClient(
+        create_app(
+            service_provider=lambda: service,
+            order_service_provider=lambda: order_service,
+        )
+    )
 
 
 class TestFastApiEndpoints:
@@ -109,3 +124,31 @@ class TestFastApiEndpoints:
             json={"user_id": "u_0001", "hour_of_day": 25, "day_of_week": 4, "top_k": 5},
         )
         assert response.status_code == 422
+
+    def test_create_order_updates_user_profile_and_rejects_unknown_restaurant(self) -> None:
+        client = _build_test_client()
+
+        # Unknown restaurant -> 404
+        missing = client.post(
+            "/orders",
+            json={"user_id": "u_new_buyer", "restaurant_id": "r_does_not_exist", "order_value": 50},
+        )
+        assert missing.status_code == 404
+
+        # Valid order -> 201 and creates/refreshes user profile live
+        created = client.post(
+            "/orders",
+            json={"user_id": "u_new_buyer", "restaurant_id": "r_0000", "order_value": 80.0},
+        )
+        assert created.status_code == 201
+        body = created.json()
+        assert body["order"]["user_id"] == "u_new_buyer"
+        assert body["order"]["restaurant_id"] == "r_0000"
+        assert body["updated_user"]["avg_ticket"] == 80.0
+
+        # Subsequent recommend works seamlessly with refreshed Redis profile
+        rec_resp = client.post(
+            "/recommend",
+            json={"user_id": "u_new_buyer", "hour_of_day": 20, "day_of_week": 4, "top_k": 3},
+        )
+        assert rec_resp.status_code == 200

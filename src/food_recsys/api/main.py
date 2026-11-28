@@ -16,6 +16,7 @@ import torch
 
 from food_recsys.api.app import create_app
 from food_recsys.api.schemas import EmbeddingPointDTO, UserSummaryDTO
+from food_recsys.application.order_service import OrderService
 from food_recsys.application.recommend_service import RecommendService
 from food_recsys.domain.entities import Restaurant
 from food_recsys.infrastructure.config import AppSettings
@@ -37,6 +38,7 @@ from food_recsys.infrastructure.storage.postgres_models import (
     init_schema,
 )
 from food_recsys.infrastructure.storage.postgres_repositories import (
+    PostgresOrderRepository,
     PostgresRestaurantRepository,
     PostgresUserRepository,
 )
@@ -84,6 +86,7 @@ def project_embeddings_pca_2d(
 @dataclass
 class _RuntimeContainer:
     service: RecommendService
+    order_service: OrderService
     sample_users: list[UserSummaryDTO]
     embeddings_2d: list[EmbeddingPointDTO]
 
@@ -129,6 +132,7 @@ def _bootstrap_runtime() -> _RuntimeContainer:
 
     user_repo = PostgresUserRepository(engine)
     rest_repo = PostgresRestaurantRepository(engine)
+    order_repo = PostgresOrderRepository(engine)
     if not use_external:
         user_repo.upsert_many(bundle.users)
         rest_repo.upsert_many(bundle.restaurants)
@@ -148,6 +152,12 @@ def _bootstrap_runtime() -> _RuntimeContainer:
         vector_index=faiss_index,
         ranker=ranker,
     )
+    order_service = OrderService(
+        order_repo=order_repo,
+        user_repo=user_repo,
+        restaurant_repo=rest_repo,
+        feature_store=feature_store,
+    )
     sample_users = [
         UserSummaryDTO(
             user_id=u.user_id,
@@ -159,6 +169,7 @@ def _bootstrap_runtime() -> _RuntimeContainer:
     embeddings_2d = project_embeddings_pca_2d(bundle.restaurants, item_vectors)
     return _RuntimeContainer(
         service=service,
+        order_service=order_service,
         sample_users=sample_users,
         embeddings_2d=embeddings_2d,
     )
@@ -178,4 +189,5 @@ app = create_app(
     service_provider=lambda: _get_container().service,
     users_provider=lambda: _get_container().sample_users,
     embeddings_provider=lambda: _get_container().embeddings_2d,
+    order_service_provider=lambda: _get_container().order_service,
 )

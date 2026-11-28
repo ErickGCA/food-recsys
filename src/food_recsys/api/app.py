@@ -3,12 +3,15 @@
 from collections.abc import Callable
 from pathlib import Path
 
-from fastapi import Depends, FastAPI
+from fastapi import Depends, FastAPI, HTTPException, status
 from fastapi.responses import HTMLResponse
 
 from food_recsys.api.schemas import (
+    CreateOrderRequest,
+    CreateOrderResponse,
     EmbeddingPointDTO,
     HealthResponse,
+    OrderDTO,
     RecommendationItemDTO,
     RecommendRequest,
     RecommendResponse,
@@ -16,6 +19,7 @@ from food_recsys.api.schemas import (
     StageTimingsDTO,
     UserSummaryDTO,
 )
+from food_recsys.application.order_service import OrderService, RestaurantNotFoundError
 from food_recsys.application.recommend_service import RecommendService
 
 _STATIC_INDEX = Path(__file__).parent / "static" / "index.html"
@@ -25,6 +29,7 @@ def create_app(
     service_provider: Callable[[], RecommendService],
     users_provider: Callable[[], list[UserSummaryDTO]] | None = None,
     embeddings_provider: Callable[[], list[EmbeddingPointDTO]] | None = None,
+    order_service_provider: Callable[[], OrderService] | None = None,
 ) -> FastAPI:
     """Build a FastAPI application with injected RecommendService dependency."""
     app = FastAPI(
@@ -95,6 +100,46 @@ def create_app(
                 enrichment_ms=timings.enrichment_ms,
                 ranking_ms=timings.ranking_ms,
                 total_ms=timings.total_ms,
+            ),
+        )
+
+    @app.post(
+        "/orders",
+        response_model=CreateOrderResponse,
+        status_code=status.HTTP_201_CREATED,
+        tags=["orders"],
+    )
+    def create_order(payload: CreateOrderRequest) -> CreateOrderResponse:
+        if order_service_provider is None:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="OrderService is not configured.",
+            )
+        order_service = order_service_provider()
+        try:
+            order, updated_user = order_service.record_order(
+                user_id=payload.user_id,
+                restaurant_id=payload.restaurant_id,
+                order_value=payload.order_value,
+            )
+        except RestaurantNotFoundError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=str(exc),
+            ) from exc
+
+        return CreateOrderResponse(
+            order=OrderDTO(
+                order_id=order.order_id,
+                user_id=order.user_id,
+                restaurant_id=order.restaurant_id,
+                order_value=order.order_value,
+                created_at=order.created_at,
+            ),
+            updated_user=UserSummaryDTO(
+                user_id=updated_user.user_id,
+                avg_ticket=updated_user.avg_ticket,
+                preferred_cuisine=updated_user.preferred_cuisine,
             ),
         )
 
