@@ -1,0 +1,30 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+dist/
+build/
+*.egg-info/
+
+# Local data, models, and vector indices (reproducible via pipeline)
+data/raw/*
+data/processed/*
+!data/raw/.gitkeep
+!data/processed/.gitkeep
+artifacts/*
+!artifacts/.gitkeep
+*.db
+*.sqlite3
+*.faiss
+*.pt
+
+# Environment & IDE
+.env
+.env.local
+.vscode/
+.idea/
+.DS_Store
