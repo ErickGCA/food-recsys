@@ -7,7 +7,7 @@ A production-inspired **Food Delivery Recommendation System** built with Clean/H
 - **Offline Pipeline**: `DatasetSource` (`MockFoodDataset` or `InstacartDatasetAdapter`) → Temporal Train/Val Split & Cyclical Time Encoding → Two-Tower PyTorch Model (In-Batch Softmax Loss + L2 Normalization) → FAISS `IndexFlatIP` + Parquet / PostgreSQL / Redis.
 - **Online Serving**: FastAPI (`POST /recommend`) → Redis Online Feature Store (cache-aside) → User Tower (1 forward pass) → FAISS Top-K retrieval → Open-hour business post-filter → PostgreSQL catalog enrichment.
 
-See [docs/architecture.md](docs/architecture.md), [docs/milestones.md](docs/milestones.md), and [docs/adr/](docs/adr/) for detailed design decisions and experiment history.
+See [docs/architecture.md](docs/architecture.md), [docs/milestones.md](docs/milestones.md), [docs/roadmap.md](docs/roadmap.md), and [docs/adr/](docs/adr/) for detailed design decisions, experiment history, and upcoming learning-lab phases.
 
 ---
 
