@@ -38,16 +38,17 @@ class RecommendService:
         hour_of_day: int,
         day_of_week: int,
         top_k: int = 10,
+        only_open: bool = True,
     ) -> list[Recommendation]:
-        """Retrieve and enrich Top-K restaurants for the given user and meal time.
+        """Retrieve, post-filter, and enrich Top-K restaurants for the given context.
 
         Flow:
         1. Read user features from online FeatureStore (Redis).
         2. On cache miss, load from UserRepository (PostgreSQL) and warm the cache.
         3. If user does not exist (cold start), build a default profile.
         4. Encode (user + hour + day) into an L2-normalized query vector.
-        5. Query VectorIndex (FAISS) for Top-K candidate restaurant IDs.
-        6. Enrich candidate IDs with catalog metadata from RestaurantRepository.
+        5. Over-fetch candidates from VectorIndex (FAISS) to allow business filtering.
+        6. Enrich via RestaurantRepository and post-filter to open restaurants.
         """
         user = self._resolve_user(user_id)
         query_vector = self._query_encoder.encode_user_vector(
@@ -55,7 +56,8 @@ class RecommendService:
             hour_of_day=hour_of_day,
             day_of_week=day_of_week,
         )
-        candidates = self._vector_index.search(query_vector=query_vector, top_k=top_k)
+        fetch_k = max(top_k * 5, top_k + 30) if only_open else top_k
+        candidates = self._vector_index.search(query_vector=query_vector, top_k=fetch_k)
         if not candidates:
             return []
 
@@ -66,8 +68,13 @@ class RecommendService:
         recommendations: list[Recommendation] = []
         for item_id, score in candidates:
             restaurant = restaurants_by_id.get(item_id)
-            if restaurant is not None:
-                recommendations.append(Recommendation(restaurant=restaurant, score=score))
+            if restaurant is None:
+                continue
+            if only_open and not restaurant.is_open_at(hour_of_day):
+                continue
+            recommendations.append(Recommendation(restaurant=restaurant, score=score))
+            if len(recommendations) >= top_k:
+                break
         return recommendations
 
     def _resolve_user(self, user_id: str) -> User:

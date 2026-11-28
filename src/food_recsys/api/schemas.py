@@ -27,6 +27,8 @@ class RestaurantDTO(BaseModel):
     price_tier: int
     rating: float
     avg_delivery_min: int
+    open_hour: int
+    close_hour: int
 
 
 class RecommendationItemDTO(BaseModel):

@@ -75,6 +75,8 @@ def create_app(
                     price_tier=rec.restaurant.price_tier,
                     rating=rec.restaurant.rating,
                     avg_delivery_min=rec.restaurant.avg_delivery_min,
+                    open_hour=rec.restaurant.open_hour,
+                    close_hour=rec.restaurant.close_hour,
                 ),
                 score=round(rec.score, 6),
             )

@@ -38,6 +38,34 @@ class TestRestaurantEntity:
         assert restaurant.restaurant_id == "r_001"
         assert restaurant.price_tier == 3
 
+    def test_is_open_at_handles_daytime_and_overnight_windows(self) -> None:
+        bakery = Restaurant(
+            restaurant_id="r_bakery",
+            name="Padoca",
+            cuisine="bakery",
+            price_tier=1,
+            rating=4.5,
+            avg_delivery_min=20,
+            open_hour=6,
+            close_hour=19,
+        )
+        assert bakery.is_open_at(8) is True
+        assert bakery.is_open_at(1) is False
+
+        pizzeria = Restaurant(
+            restaurant_id="r_pizza",
+            name="Forneria",
+            cuisine="pizza",
+            price_tier=2,
+            rating=4.7,
+            avg_delivery_min=30,
+            open_hour=17,
+            close_hour=2,
+        )
+        assert pizzeria.is_open_at(22) is True
+        assert pizzeria.is_open_at(1) is True
+        assert pizzeria.is_open_at(8) is False
+
     @pytest.mark.parametrize("invalid_tier", [0, 5])
     def test_rejects_out_of_range_price_tier(self, invalid_tier: int) -> None:
         with pytest.raises(ValidationError):

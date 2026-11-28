@@ -146,3 +146,50 @@ class TestRecommendService:
         cold_recs = service.recommend(user_id="u_brand_new", hour_of_day=12, day_of_week=2, top_k=1)
         assert len(cold_recs) == 1
         assert cold_recs[0].restaurant.restaurant_id == "r_pizza"
+
+    def test_post_filters_closed_restaurants_by_hour(self) -> None:
+        engine = create_db_engine("sqlite:///:memory:")
+        init_schema(engine)
+        user_repo = PostgresUserRepository(engine)
+        rest_repo = PostgresRestaurantRepository(engine)
+        feature_store = RedisFeatureStore(client=_InMemoryRedisClient())
+
+        rest_repo.upsert_many(
+            [
+                Restaurant(
+                    restaurant_id="r_bakery",
+                    name="Padoca",
+                    cuisine="bakery",
+                    price_tier=1,
+                    rating=4.8,
+                    avg_delivery_min=20,
+                    open_hour=6,
+                    close_hour=19,
+                ),
+                Restaurant(
+                    restaurant_id="r_burger",
+                    name="Night Burger",
+                    cuisine="burger",
+                    price_tier=2,
+                    rating=4.5,
+                    avg_delivery_min=30,
+                    open_hour=11,
+                    close_hour=3,
+                ),
+            ]
+        )
+
+        # Bakery has higher cosine score (1.0) than Burger (0.8), but is CLOSED at 01:00
+        index = FaissVectorIndex(dimension=2)
+        index.add(["r_bakery", "r_burger"], [[1.0, 0.0], [0.8, 0.6]])
+
+        service = RecommendService(
+            user_repo=user_repo,
+            restaurant_repo=rest_repo,
+            feature_store=feature_store,
+            query_encoder=_StubQueryEncoder(),
+            vector_index=index,
+        )
+
+        recs = service.recommend(user_id="u_any", hour_of_day=1, day_of_week=5, top_k=5)
+        assert [r.restaurant.restaurant_id for r in recs] == ["r_burger"]

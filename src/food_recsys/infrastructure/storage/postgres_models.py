@@ -30,6 +30,8 @@ class RestaurantRecord(Base):
     price_tier: Mapped[int] = mapped_column(Integer, nullable=False)
     rating: Mapped[float] = mapped_column(Float, nullable=False)
     avg_delivery_min: Mapped[int] = mapped_column(Integer, nullable=False)
+    open_hour: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    close_hour: Mapped[int] = mapped_column(Integer, nullable=False, default=23)
 
 
 def create_db_engine(database_url: str) -> Engine:

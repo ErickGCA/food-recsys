@@ -151,7 +151,7 @@
               <div><strong>#${idx + 1} ${r.name}</strong></div>
               <div class="meta">
                 <span class="badge" style="background:${color}">${r.cuisine}</span>
-                ${"$".repeat(r.price_tier)} &middot; &#9733; ${r.rating} &middot; ${r.avg_delivery_min} min
+                ${"$".repeat(r.price_tier)} &middot; &#9733; ${r.rating} &middot; ${r.avg_delivery_min} min &middot; ${String(r.open_hour).padStart(2, "0")}h&ndash;${String(r.close_hour).padStart(2, "0")}h
               </div>
             </div>
             <div class="score">${item.score.toFixed(3)}</div>

@@ -59,6 +59,8 @@ class PostgresRestaurantRepository:
                         price_tier=rest.price_tier,
                         rating=rest.rating,
                         avg_delivery_min=rest.avg_delivery_min,
+                        open_hour=rest.open_hour,
+                        close_hour=rest.close_hour,
                     )
                 )
             session.commit()
@@ -88,4 +90,6 @@ class PostgresRestaurantRepository:
             price_tier=record.price_tier,
             rating=record.rating,
             avg_delivery_min=record.avg_delivery_min,
+            open_hour=record.open_hour,
+            close_hour=record.close_hour,
         )

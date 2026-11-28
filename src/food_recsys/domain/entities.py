@@ -32,6 +32,15 @@ class Restaurant(BaseModel):
     price_tier: int = Field(ge=1, le=4, description="Price tier from 1 (budget) to 4 (premium).")
     rating: float = Field(ge=1.0, le=5.0, description="Average customer rating.")
     avg_delivery_min: int = Field(gt=0, description="Estimated delivery time in minutes.")
+    open_hour: int = Field(default=0, ge=0, le=23, description="Opening hour (0..23).")
+    close_hour: int = Field(default=23, ge=0, le=23, description="Closing hour (0..23).")
+
+    def is_open_at(self, hour: int) -> bool:
+        """Return True if the restaurant operates at the given hour (supports overnight spans)."""
+        if self.open_hour <= self.close_hour:
+            return self.open_hour <= hour <= self.close_hour
+        # Overnight window, e.g., open 17:00 .. close 02:00
+        return hour >= self.open_hour or hour <= self.close_hour
 
 
 class Interaction(BaseModel):
