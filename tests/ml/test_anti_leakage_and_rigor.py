@@ -137,3 +137,102 @@ class TestTrainerRigorMetrics:
         )
         result = TwoTowerTrainer(cfg).train(bundle_with_extra)
         assert "u_never_in_train" not in result.encoder.user_to_idx
+
+    def test_online_recommend_service_merges_personal_history_candidates(self) -> None:
+        from datetime import UTC, datetime
+
+        from food_recsys.application.recommend_service import RecommendService
+        from food_recsys.domain.entities import Order, Restaurant, User
+        from food_recsys.infrastructure.storage.postgres_models import (
+            create_db_engine,
+            init_schema,
+        )
+        from food_recsys.infrastructure.storage.postgres_repositories import (
+            PostgresOrderRepository,
+            PostgresRestaurantRepository,
+            PostgresUserRepository,
+        )
+        from food_recsys.infrastructure.storage.redis_feature_store import RedisFeatureStore
+
+        class _MemRedis:
+            def __init__(self) -> None:
+                self._d: dict[str, str] = {}
+
+            def set(self, name: str, value: str, ex: int | None = None) -> bool:
+                self._d[name] = value
+                return True
+
+            def get(self, name: str) -> str | None:
+                return self._d.get(name)
+
+        class _StubEncoder:
+            def encode_user_vector(
+                self, user: User, hour_of_day: int, day_of_week: int
+            ) -> list[float]:
+                del user, hour_of_day, day_of_week
+                return [1.0, 0.0]
+
+        class _StubIndex:
+            def add(self, item_ids: object, vectors: object) -> None:
+                del item_ids, vectors
+
+            def search(self, query_vector: object, top_k: int) -> list[tuple[str, float]]:
+                del query_vector, top_k
+                # FAISS only returns r_faiss; r_hist must be injected by Multi-Source retrieval
+                return [("r_faiss", 0.9)]
+
+            def save(self, path: object) -> None:
+                del path
+
+            def load(self, path: object) -> None:
+                del path
+
+        engine = create_db_engine("sqlite:///:memory:")
+        init_schema(engine)
+        u_repo = PostgresUserRepository(engine)
+        r_repo = PostgresRestaurantRepository(engine)
+        o_repo = PostgresOrderRepository(engine)
+
+        u_repo.upsert_many([User(user_id="u_ms", avg_ticket=50.0, preferred_cuisine="pizza")])
+        r_repo.upsert_many(
+            [
+                Restaurant(
+                    restaurant_id="r_faiss",
+                    name="Faiss Place",
+                    cuisine="pizza",
+                    price_tier=2,
+                    rating=4.5,
+                    avg_delivery_min=30,
+                ),
+                Restaurant(
+                    restaurant_id="r_hist",
+                    name="History Place",
+                    cuisine="sushi",
+                    price_tier=3,
+                    rating=4.8,
+                    avg_delivery_min=35,
+                ),
+            ]
+        )
+        o_repo.create(
+            Order(
+                order_id="ord_1",
+                user_id="u_ms",
+                restaurant_id="r_hist",
+                order_value=60.0,
+                created_at=datetime.now(UTC),
+            )
+        )
+
+        service = RecommendService(
+            user_repo=u_repo,
+            restaurant_repo=r_repo,
+            feature_store=RedisFeatureStore(client=_MemRedis()),
+            query_encoder=_StubEncoder(),
+            vector_index=_StubIndex(),
+            order_repo=o_repo,
+        )
+        recs = service.recommend(user_id="u_ms", hour_of_day=20, day_of_week=4, top_k=5)
+        rec_ids = {r.restaurant.restaurant_id for r in recs}
+        assert "r_faiss" in rec_ids
+        assert "r_hist" in rec_ids

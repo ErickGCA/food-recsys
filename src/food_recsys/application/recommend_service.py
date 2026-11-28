@@ -4,6 +4,7 @@ Depends strictly on domain entities and Hexagonal Ports (no framework imports).
 """
 
 import time
+from collections import Counter
 from dataclasses import dataclass, field
 
 from food_recsys.application.diversity import apply_mmr_reranking
@@ -11,6 +12,7 @@ from food_recsys.domain.entities import Recommendation, User
 from food_recsys.domain.ports import (
     CandidateRanker,
     FeatureStore,
+    OrderRepository,
     RestaurantRepository,
     UserQueryEncoder,
     UserRepository,
@@ -56,6 +58,7 @@ class RecommendService:
         query_encoder: UserQueryEncoder,
         vector_index: VectorIndex,
         ranker: CandidateRanker | None = None,
+        order_repo: OrderRepository | None = None,
     ) -> None:
         self._user_repo = user_repo
         self._restaurant_repo = restaurant_repo
@@ -63,6 +66,7 @@ class RecommendService:
         self._query_encoder = query_encoder
         self._vector_index = vector_index
         self._ranker = ranker
+        self._order_repo = order_repo
 
     def recommend(
         self,
@@ -120,7 +124,8 @@ class RecommendService:
         fetch_k = max(top_k * 5, top_k + 40) if needs_overfetch else top_k
 
         t2 = time.perf_counter()
-        candidates = self._vector_index.search(query_vector=query_vector, top_k=fetch_k)
+        faiss_candidates = self._vector_index.search(query_vector=query_vector, top_k=fetch_k)
+        candidates = self._merge_history_candidates(user_id, faiss_candidates)
         faiss_search_ms = (time.perf_counter() - t2) * 1000.0
 
         if not candidates:
@@ -209,7 +214,8 @@ class RecommendService:
 
         fetch_k = max(top_k * 5, top_k + 40)
         t2 = time.perf_counter()
-        raw_candidates = self._vector_index.search(query_vector=query_vector, top_k=fetch_k)
+        faiss_raw = self._vector_index.search(query_vector=query_vector, top_k=fetch_k)
+        raw_candidates = self._merge_history_candidates(user_id, faiss_raw)
         faiss_search_ms = (time.perf_counter() - t2) * 1000.0
 
         t3 = time.perf_counter()
@@ -269,6 +275,28 @@ class RecommendService:
                 cache_hit=cache_hit,
             ),
         )
+
+    def _merge_history_candidates(
+        self,
+        user_id: str,
+        faiss_candidates: list[tuple[str, float]],
+        max_history: int = 20,
+    ) -> list[tuple[str, float]]:
+        """Multi-Source Retrieval: union FAISS candidates with user's personal order history."""
+        if self._order_repo is None:
+            return faiss_candidates
+        orders = self._order_repo.list_by_user(user_id)
+        if not orders:
+            return faiss_candidates
+
+        seen = {item_id for item_id, _score in faiss_candidates}
+        merged = list(faiss_candidates)
+        freq = Counter(o.restaurant_id for o in orders)
+        for rest_id, _cnt in freq.most_common(max_history):
+            if rest_id not in seen:
+                merged.append((rest_id, 0.0))
+                seen.add(rest_id)
+        return merged
 
     def _resolve_user(self, user_id: str) -> tuple[User, bool]:
         cached = self._feature_store.get_user_features(user_id)

@@ -481,14 +481,30 @@ class TwoTowerTrainer:
                     len(catalog_ids),
                 )
                 top_vals, top_idxs = torch.topk(scores, k=candidate_k)
-                stage1_recs = [
-                    Recommendation(
-                        restaurant=restaurants_by_id[catalog_ids[i]],
-                        score=float(v),
+                stage1_recs: list[Recommendation] = []
+                included: set[str] = set()
+                for i, v in zip(top_idxs.tolist(), top_vals.tolist(), strict=True):
+                    rid = catalog_ids[i]
+                    if rid in seen_items:
+                        continue
+                    stage1_recs.append(
+                        Recommendation(restaurant=restaurants_by_id[rid], score=float(v))
                     )
-                    for i, v in zip(top_idxs.tolist(), top_vals.tolist(), strict=True)
-                    if catalog_ids[i] not in seen_items
-                ]
+                    included.add(rid)
+
+                # Multi-Source Candidate Generation: merge personal history into Stage-2 pool
+                if not exclude_seen:
+                    for rid, _cnt in user_item_freq[inter.user_id].most_common(20):
+                        if rid not in included and rid in id_to_pos:
+                            cos_score = float(scores[id_to_pos[rid]].item())
+                            stage1_recs.append(
+                                Recommendation(
+                                    restaurant=restaurants_by_id[rid],
+                                    score=cos_score,
+                                )
+                            )
+                            included.add(rid)
+
                 reranked = ranker.rank(
                     user=users_by_id[inter.user_id],
                     candidates=stage1_recs,

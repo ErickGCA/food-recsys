@@ -278,6 +278,7 @@ def _bootstrap_runtime() -> _RuntimeContainer:
         query_encoder=query_encoder,
         vector_index=faiss_index,
         ranker=ranker,
+        order_repo=order_repo,
     )
     order_service = OrderService(
         order_repo=order_repo,
