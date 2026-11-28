@@ -1,10 +1,30 @@
-"""Redis online Feature Store adapter implementing domain.ports.FeatureStore."""
+"""Resilient, version-safe Redis online Feature Store and Rate Limiter."""
 
+import json
+import logging
 from typing import Protocol
 
 from redis import Redis
+from redis.exceptions import RedisError
 
 from food_recsys.domain.entities import User
+
+logger = logging.getLogger(__name__)
+
+# Atomic Lua script: only overwrite cached user features if new_version >= cached_version
+_VERSIONED_SET_LUA = """
+local current = redis.call('GET', KEYS[1])
+if current then
+    local ok, decoded = pcall(cjson.decode, current)
+    if ok and decoded and decoded['version'] then
+        if tonumber(decoded['version']) > tonumber(ARGV[2]) then
+            return 0
+        end
+    end
+end
+redis.call('SET', KEYS[1], ARGV[1], 'EX', tonumber(ARGV[3]))
+return 1
+"""
 
 
 class _RedisClientProtocol(Protocol):
@@ -16,7 +36,11 @@ class _RedisClientProtocol(Protocol):
 
 
 class RedisFeatureStore:
-    """Stores and retrieves low-latency user features in Redis with TTL."""
+    """Stores and retrieves low-latency user features in Redis with version monotonicity.
+
+    Degrades gracefully on RedisError: returns None on reads (falling back to
+    PostgreSQL) and logs a warning on writes instead of raising HTTP 500.
+    """
 
     def __init__(
         self,
@@ -30,15 +54,56 @@ class RedisFeatureStore:
 
     @classmethod
     def from_url(cls, redis_url: str, ttl_seconds: int = 3600) -> "RedisFeatureStore":
-        client: Redis = Redis.from_url(redis_url, decode_responses=True)
+        client: Redis = Redis.from_url(
+            redis_url,
+            decode_responses=True,
+            socket_connect_timeout=1.0,
+            socket_timeout=1.0,
+        )
         return cls(client=client, ttl_seconds=ttl_seconds)
 
     def set_user_features(self, user: User) -> None:
         key = self._make_key(user.user_id)
-        self._client.set(key, user.model_dump_json(), ex=self._ttl_seconds)
+        payload = user.model_dump_json()
+        try:
+            if isinstance(self._client, Redis):
+                self._client.eval(
+                    _VERSIONED_SET_LUA,
+                    1,
+                    key,
+                    payload,
+                    str(user.version),
+                    str(self._ttl_seconds),
+                )
+            else:
+                # Fallback monotonic version guard for lightweight in-memory test clients
+                existing_raw = self._client.get(key)
+                if existing_raw is not None:
+                    raw_str = (
+                        existing_raw.decode("utf-8")
+                        if isinstance(existing_raw, bytes)
+                        else existing_raw
+                    )
+                    existing_ver = int(json.loads(raw_str).get("version", 0))
+                    if existing_ver > user.version:
+                        return
+                self._client.set(key, payload, ex=self._ttl_seconds)
+        except RedisError as exc:
+            logger.warning(
+                "redis_write_failed",
+                extra={"user_id": user.user_id, "error": str(exc)},
+            )
 
     def get_user_features(self, user_id: str) -> User | None:
-        raw = self._client.get(self._make_key(user_id))
+        try:
+            raw = self._client.get(self._make_key(user_id))
+        except RedisError as exc:
+            logger.warning(
+                "redis_read_failed",
+                extra={"user_id": user_id, "error": str(exc)},
+            )
+            return None
+
         if raw is None:
             return None
         payload = raw.decode("utf-8") if isinstance(raw, bytes) else raw

@@ -11,6 +11,7 @@ from typing import Protocol, runtime_checkable
 from food_recsys.domain.entities import (
     DatasetBundle,
     Order,
+    OrderIngestionResult,
     Recommendation,
     Restaurant,
     User,
@@ -51,6 +52,14 @@ class OrderRepository(Protocol):
     def create(self, order: Order) -> None: ...
 
     def list_by_user(self, user_id: str) -> list[Order]: ...
+
+    def ingest_atomic(
+        self,
+        user_id: str,
+        restaurant_id: str,
+        order_value: float,
+        idempotency_key: str,
+    ) -> OrderIngestionResult | None: ...
 
 
 @runtime_checkable

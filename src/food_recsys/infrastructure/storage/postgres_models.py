@@ -8,17 +8,20 @@ from sqlalchemy.pool import StaticPool
 
 
 class Base(DeclarativeBase):
-    """Declarative base for relational catalog and user tables."""
+    """Declarative base for relational catalog, user, and order tables."""
 
 
 class UserRecord(Base):
-    """Relational table storing user profiles."""
+    """Relational table storing user profiles and O(1) incremental aggregates."""
 
     __tablename__ = "users"
 
     user_id: Mapped[str] = mapped_column(String(64), primary_key=True)
     avg_ticket: Mapped[float] = mapped_column(Float, nullable=False)
     preferred_cuisine: Mapped[str] = mapped_column(String(64), nullable=False)
+    order_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    total_spend: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
 
 
 class RestaurantRecord(Base):
@@ -49,17 +52,30 @@ class OrderRecord(Base):
     )
     order_value: Mapped[float] = mapped_column(Float, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    idempotency_key: Mapped[str | None] = mapped_column(String(128), unique=True, nullable=True)
 
 
-def create_db_engine(database_url: str) -> Engine:
-    """Create a SQLAlchemy engine (supports PostgreSQL and in-memory SQLite for tests)."""
+def create_db_engine(
+    database_url: str,
+    pool_size: int = 10,
+    max_overflow: int = 20,
+    pool_timeout: int = 30,
+) -> Engine:
+    """Create a tuned SQLAlchemy engine (PostgreSQL pool or in-memory SQLite for tests)."""
     if database_url.startswith("sqlite:///:memory:"):
         return create_engine(
             database_url,
             connect_args={"check_same_thread": False},
             poolclass=StaticPool,
         )
-    return create_engine(database_url, pool_pre_ping=True)
+    return create_engine(
+        database_url,
+        pool_pre_ping=True,
+        pool_size=pool_size,
+        max_overflow=max_overflow,
+        pool_timeout=pool_timeout,
+        pool_recycle=1800,
+    )
 
 
 def init_schema(engine: Engine) -> None:

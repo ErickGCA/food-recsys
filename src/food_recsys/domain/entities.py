@@ -19,6 +19,11 @@ class User(BaseModel):
         min_length=1,
         description="Primary cuisine affinity, or 'unknown' for cold-start users.",
     )
+    version: int = Field(
+        default=1,
+        ge=1,
+        description="Monotonic profile version used for race-free Redis updates.",
+    )
 
 
 class Restaurant(BaseModel):
@@ -75,6 +80,20 @@ class Order(BaseModel):
     restaurant_id: str = Field(min_length=1)
     order_value: float = Field(gt=0.0, description="Monetary value of the order.")
     created_at: datetime = Field(description="UTC timestamp when the order was placed.")
+    idempotency_key: str | None = Field(
+        default=None,
+        description="Client-supplied idempotency key preventing duplicate order ingestion.",
+    )
+
+
+class OrderIngestionResult(BaseModel):
+    """Outcome of an atomic order ingestion (newly created or idempotent replay)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    order: Order
+    updated_user: User
+    is_replay: bool = False
 
 
 class DatasetBundle(BaseModel):
