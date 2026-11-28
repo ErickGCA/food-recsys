@@ -1,0 +1,60 @@
+"""Hexagonal Ports (typing.Protocol) defining infrastructure boundaries.
+
+Application services depend ONLY on these protocols, never on concrete
+PostgreSQL, Redis, FAISS, PyTorch, or dataset implementations.
+"""
+
+from collections.abc import Sequence
+from pathlib import Path
+from typing import Protocol, runtime_checkable
+
+from food_recsys.domain.entities import DatasetBundle, Restaurant, User
+
+
+@runtime_checkable
+class DatasetSource(Protocol):
+    """Loads or generates canonical users, restaurants, and order interactions."""
+
+    def load(self) -> DatasetBundle: ...
+
+
+@runtime_checkable
+class UserRepository(Protocol):
+    """Operational persistence port for User metadata (e.g., PostgreSQL)."""
+
+    def upsert_many(self, users: Sequence[User]) -> None: ...
+
+    def get_by_id(self, user_id: str) -> User | None: ...
+
+
+@runtime_checkable
+class RestaurantRepository(Protocol):
+    """Operational persistence port for Restaurant catalog metadata (e.g., PostgreSQL)."""
+
+    def upsert_many(self, restaurants: Sequence[Restaurant]) -> None: ...
+
+    def get_by_ids(self, restaurant_ids: Sequence[str]) -> list[Restaurant]: ...
+
+    def list_all(self) -> list[Restaurant]: ...
+
+
+@runtime_checkable
+class FeatureStore(Protocol):
+    """Low-latency online store for user features (e.g., Redis)."""
+
+    def set_user_features(self, user: User) -> None: ...
+
+    def get_user_features(self, user_id: str) -> User | None: ...
+
+
+@runtime_checkable
+class VectorIndex(Protocol):
+    """Nearest-neighbor vector search port (e.g., FAISS IndexFlatIP)."""
+
+    def add(self, item_ids: Sequence[str], vectors: Sequence[Sequence[float]]) -> None: ...
+
+    def search(self, query_vector: Sequence[float], top_k: int) -> list[tuple[str, float]]: ...
+
+    def save(self, path: Path) -> None: ...
+
+    def load(self, path: Path) -> None: ...
