@@ -118,13 +118,21 @@ class TwoTowerModel(nn.Module):
         self,
         user_vecs: torch.Tensor,
         item_vecs: torch.Tensor,
+        item_log_probs: torch.Tensor | None = None,
     ) -> torch.Tensor:
-        """Compute symmetric in-batch softmax (InfoNCE) loss.
+        """Compute in-batch softmax (InfoNCE) loss with optional LogQ correction.
+
+        LogQ correction (Yi et al., Google 2019) subtracts log(P(item_j)) from each
+        column j of the logit matrix so ultra-popular items do not dominate retrieval
+        during training.
 
         Args:
             user_vecs: L2-normalized user embeddings of shape (B, D).
-            item_vecs: L2-normalized positive restaurant embeddings of shape (B, D).
+            item_vecs: L2-normalized positive item embeddings of shape (B, D).
+            item_log_probs: Optional log sampling probabilities of shape (B,).
         """
         logits = torch.matmul(user_vecs, item_vecs.T) / self.config.temperature  # (B, B)
+        if item_log_probs is not None:
+            logits = logits - item_log_probs.unsqueeze(0)  # (B, B) LogQ bias correction
         labels = torch.arange(logits.size(0), device=logits.device)  # (B,)
         return fn.cross_entropy(logits, labels)

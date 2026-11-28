@@ -81,3 +81,17 @@ class TestTwoTowerSanity:
         # Retrieval quality check: must beat random baseline on temporal validation set
         assert result.val_metrics.recall_at_k > result.random_baseline.recall_at_k
         assert result.val_metrics.ndcg_at_k > result.random_baseline.ndcg_at_k
+
+    def test_logq_correction_changes_loss_when_popularity_is_skewed(self) -> None:
+        seed_everything(42)
+        cfg = TwoTowerConfig(num_users=10, num_restaurants=10, num_cuisines=5, embedding_dim=8)
+        model = TwoTowerModel(cfg)
+        u_vecs = torch.nn.functional.normalize(torch.randn(4, 8), p=2, dim=-1)
+        i_vecs = torch.nn.functional.normalize(torch.randn(4, 8), p=2, dim=-1)
+
+        loss_plain = model.compute_in_batch_loss(u_vecs, i_vecs)
+        skewed_log_probs = torch.log(torch.tensor([0.70, 0.20, 0.08, 0.02]))
+        loss_logq = model.compute_in_batch_loss(u_vecs, i_vecs, item_log_probs=skewed_log_probs)
+
+        assert torch.isfinite(loss_logq)
+        assert not torch.isclose(loss_plain, loss_logq)

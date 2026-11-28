@@ -29,6 +29,7 @@ class TrainingConfig:
     embedding_dim: int = 64
     hidden_dim: int = 64
     temperature: float = 0.07
+    use_logq_correction: bool = True
     val_ratio: float = 0.2
     eval_k: int = 10
     seed: int = 42
@@ -76,6 +77,11 @@ class TwoTowerTrainer:
         u_idx, u_cuis, u_cont, r_idx, r_cuis, r_cont = self._build_tensors(
             train_interactions, users_by_id, restaurants_by_id, encoder
         )
+        # Estimate item sampling log-probabilities strictly on the training split (no leakage)
+        item_counts = torch.bincount(r_idx, minlength=encoder.num_restaurants).float()
+        item_probs = (item_counts / max(float(r_idx.numel()), 1.0)).clamp(min=1e-8)
+        item_log_prob_table = torch.log(item_probs)  # (num_restaurants,)
+
         num_samples = u_idx.size(0)
         loss_history: list[float] = []
 
@@ -94,10 +100,16 @@ class TwoTowerTrainer:
                 user_vecs = model.encode_user(
                     u_idx[batch_ids], u_cuis[batch_ids], u_cont[batch_ids]
                 )  # (B, D)
+                batch_r_idx = r_idx[batch_ids]
                 item_vecs = model.encode_item(
-                    r_idx[batch_ids], r_cuis[batch_ids], r_cont[batch_ids]
+                    batch_r_idx, r_cuis[batch_ids], r_cont[batch_ids]
                 )  # (B, D)
-                loss = model.compute_in_batch_loss(user_vecs, item_vecs)
+                batch_log_probs = (
+                    item_log_prob_table[batch_r_idx] if self._config.use_logq_correction else None
+                )
+                loss = model.compute_in_batch_loss(
+                    user_vecs, item_vecs, item_log_probs=batch_log_probs
+                )
                 loss.backward()  # type: ignore[no-untyped-call]
                 optimizer.step()
 
