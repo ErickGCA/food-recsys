@@ -1,0 +1,14 @@
+# Project Evolution & Experiment Log
+
+This document records every engineering and ML milestone of `food-recsys`, including offline metrics and architectural upgrades.
+
+| Stage | Milestone | Key Engineering / ML Additions | Measured Results |
+| :--- | :--- | :--- | :--- |
+| **0** | AI-First Harness | `AGENTS.md`, `.agents/rules/`, `.agents/skills/`, `uv`, `ruff`, `mypy --strict`, `pytest`, ADRs | All quality gates automated |
+| **1** | Domain & Mock Data | Pure Hexagonal `domain/` (`User`, `Restaurant`, `Interaction`, `Protocol` Ports) + deterministic `MockFoodDataset` | 16 unit tests green |
+| **2** | Two-Tower + FAISS | Cyclical time encoding (`sin`/`cos`), L2-normalized `UserTower` & `ItemTower`, In-Batch Softmax Loss, `FaissVectorIndex` | Mock `Recall@10=19.75%` vs random `7.50%` |
+| **3** | Infra & FastAPI | PostgreSQL 16 + Redis 7 (Podman/Docker), `RecommendService` (cache-aside), `POST /recommend`, interactive 2D PCA demo UI | 30 tests green; 6 distinct learned clusters |
+| **4** | Business Post-Filter | `Restaurant.is_open_at(hour)` (including overnight spans), FAISS over-fetching, late-night mock fix (eliminating OOD gap) | Mock `Recall@10` jumped `19.75% -> 24.67%` |
+| **5** | Real Instacart + LogQ | `InstacartDatasetAdapter` (chunked CSV reader + Parquet export), multi-order `prior.csv`, Google **LogQ popularity correction** | Instacart `Recall@10`: `4.29%` (1-order) → `36.35%` (multi-order) → **`49.68%`** (+LogQ) |
+| **6** | Stage-2 Ranking & Latency | `CandidateRanker` Port, `CrossFeatureRanker` (6-feature PyTorch MLP), Popularity Baseline, per-stage `timings_ms` | **`Recall@10=56.17%`**, **`NDCG@10=0.3107`** (vs Popularity `22.28%`); total latency **`22.9 ms`** |
+| **7** | Write Loop & Alembic | Alembic migrations (`users`, `restaurants`, `orders`), `OrderService`, `POST /orders` with live Postgres + Redis feature refresh | Full online read/write loop closed |

@@ -7,7 +7,7 @@ A production-inspired **Food Delivery Recommendation System** built with Clean/H
 - **Offline Pipeline**: `DatasetSource` (`MockFoodDataset` or `InstacartDatasetAdapter`) → Temporal Train/Val Split & Cyclical Time Encoding → Two-Tower PyTorch Model (In-Batch Softmax Loss + L2 Normalization) → FAISS `IndexFlatIP` + Parquet / PostgreSQL / Redis.
 - **Online Serving**: FastAPI (`POST /recommend`) → Redis Online Feature Store (cache-aside) → User Tower (1 forward pass) → FAISS Top-K retrieval → Open-hour business post-filter → PostgreSQL catalog enrichment.
 
-See [docs/architecture.md](docs/architecture.md) and [docs/adr/](docs/adr/) for detailed design decisions.
+See [docs/architecture.md](docs/architecture.md), [docs/milestones.md](docs/milestones.md), and [docs/adr/](docs/adr/) for detailed design decisions and experiment history.
 
 ---
 
@@ -48,9 +48,10 @@ podman run -d --name food-recsys-postgres -e POSTGRES_USER=recsys -e POSTGRES_PA
 podman run -d --name food-recsys-redis -p 6380:6379 docker.io/library/redis:7-alpine redis-server --appendonly yes
 ```
 
-Train, populate PostgreSQL + Redis, and run the API against real infrastructure:
+Run Alembic migrations, train, populate PostgreSQL + Redis, and run the API against real infrastructure:
 
 ```bash
+uv run alembic upgrade head
 uv run python -m food_recsys.cli --seed-infra
 USE_EXTERNAL_INFRA=1 uv run uvicorn food_recsys.api.main:app --reload
 ```
