@@ -1,0 +1,103 @@
+"""End-to-end integration tests for the FastAPI serving layer."""
+
+from fastapi.testclient import TestClient
+
+from food_recsys.api.app import create_app
+from food_recsys.application.recommend_service import RecommendService
+from food_recsys.infrastructure.data.mock_food_dataset import (
+    MockDatasetConfig,
+    MockFoodDataset,
+)
+from food_recsys.infrastructure.ml.query_encoder import PyTorchUserQueryEncoder
+from food_recsys.infrastructure.ml.trainer import TrainingConfig, TwoTowerTrainer
+from food_recsys.infrastructure.storage.postgres_models import (
+    create_db_engine,
+    init_schema,
+)
+from food_recsys.infrastructure.storage.postgres_repositories import (
+    PostgresRestaurantRepository,
+    PostgresUserRepository,
+)
+from food_recsys.infrastructure.storage.redis_feature_store import RedisFeatureStore
+from food_recsys.infrastructure.vector_db.faiss_index import FaissVectorIndex
+
+
+class _FakeRedis:
+    def __init__(self) -> None:
+        self._data: dict[str, str] = {}
+
+    def set(self, name: str, value: str, ex: int | None = None) -> bool:
+        self._data[name] = value
+        return True
+
+    def get(self, name: str) -> str | None:
+        return self._data.get(name)
+
+
+def _build_test_client() -> TestClient:
+    bundle = MockFoodDataset(
+        MockDatasetConfig(num_users=30, num_restaurants=20, num_interactions=300, seed=42)
+    ).load()
+    trained = TwoTowerTrainer(
+        TrainingConfig(epochs=3, batch_size=64, embedding_dim=16, hidden_dim=32, seed=42)
+    ).train(bundle)
+
+    engine = create_db_engine("sqlite:///:memory:")
+    init_schema(engine)
+    user_repo = PostgresUserRepository(engine)
+    rest_repo = PostgresRestaurantRepository(engine)
+    user_repo.upsert_many(bundle.users)
+    rest_repo.upsert_many(bundle.restaurants)
+
+    query_encoder = PyTorchUserQueryEncoder(trained.model, trained.encoder)
+    item_ids, item_vecs = query_encoder.encode_catalog(bundle.restaurants)
+    faiss_index = FaissVectorIndex(dimension=16)
+    faiss_index.add(item_ids, item_vecs)
+
+    service = RecommendService(
+        user_repo=user_repo,
+        restaurant_repo=rest_repo,
+        feature_store=RedisFeatureStore(client=_FakeRedis()),
+        query_encoder=query_encoder,
+        vector_index=faiss_index,
+    )
+    return TestClient(create_app(service_provider=lambda: service))
+
+
+class TestFastApiEndpoints:
+    def test_health_endpoint_returns_ok(self) -> None:
+        client = _build_test_client()
+        response = client.get("/health")
+        assert response.status_code == 200
+        assert response.json() == {"status": "ok"}
+
+    def test_recommend_returns_ranked_restaurants_and_handles_cold_start(self) -> None:
+        client = _build_test_client()
+
+        # Known user
+        response = client.post(
+            "/recommend",
+            json={"user_id": "u_0001", "hour_of_day": 20, "day_of_week": 4, "top_k": 5},
+        )
+        assert response.status_code == 200
+        body = response.json()
+        assert body["user_id"] == "u_0001"
+        assert len(body["recommendations"]) == 5
+        scores = [item["score"] for item in body["recommendations"]]
+        assert scores == sorted(scores, reverse=True)
+
+        # Cold-start user
+        cold_resp = client.post(
+            "/recommend",
+            json={"user_id": "u_cold_start", "hour_of_day": 8, "day_of_week": 1, "top_k": 3},
+        )
+        assert cold_resp.status_code == 200
+        assert len(cold_resp.json()["recommendations"]) == 3
+
+    def test_recommend_rejects_invalid_hour_with_422(self) -> None:
+        client = _build_test_client()
+        response = client.post(
+            "/recommend",
+            json={"user_id": "u_0001", "hour_of_day": 25, "day_of_week": 4, "top_k": 5},
+        )
+        assert response.status_code == 422

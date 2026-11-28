@@ -1,0 +1,76 @@
+"""Offline training and artifact export entrypoint.
+
+Run via:
+    uv run python -m food_recsys.cli
+"""
+
+from pathlib import Path
+
+import torch
+
+from food_recsys.infrastructure.config import AppSettings
+from food_recsys.infrastructure.data.mock_food_dataset import (
+    MockDatasetConfig,
+    MockFoodDataset,
+)
+from food_recsys.infrastructure.ml.query_encoder import PyTorchUserQueryEncoder
+from food_recsys.infrastructure.ml.trainer import TrainingConfig, TwoTowerTrainer
+from food_recsys.infrastructure.storage.postgres_models import (
+    create_db_engine,
+    init_schema,
+)
+from food_recsys.infrastructure.storage.postgres_repositories import (
+    PostgresRestaurantRepository,
+    PostgresUserRepository,
+)
+from food_recsys.infrastructure.storage.redis_feature_store import RedisFeatureStore
+from food_recsys.infrastructure.vector_db.faiss_index import FaissVectorIndex
+
+
+def run_offline_pipeline(seed_infra: bool = False) -> Path:
+    """Train Two-Tower on MockFoodDataset, export artifacts, and optionally seed DB/Redis."""
+    settings = AppSettings()
+    bundle = MockFoodDataset(MockDatasetConfig(seed=settings.random_seed)).load()
+    result = TwoTowerTrainer(TrainingConfig(seed=settings.random_seed)).train(bundle)
+
+    artifacts_dir = settings.artifacts_dir
+    artifacts_dir.mkdir(parents=True, exist_ok=True)
+
+    torch.save(
+        {
+            "config": result.model.config,
+            "state_dict": result.model.state_dict(),
+        },
+        artifacts_dir / "two_tower.pt",
+    )
+    result.encoder.save(artifacts_dir / "encoder.json")
+
+    query_encoder = PyTorchUserQueryEncoder(result.model, result.encoder)
+    item_ids, item_vectors = query_encoder.encode_catalog(bundle.restaurants)
+    faiss_index = FaissVectorIndex(dimension=result.model.config.embedding_dim)
+    faiss_index.add(item_ids, item_vectors)
+    faiss_index.save(artifacts_dir / "catalog.faiss")
+
+    if seed_infra:
+        engine = create_db_engine(settings.database_url)
+        init_schema(engine)
+        PostgresUserRepository(engine).upsert_many(bundle.users)
+        PostgresRestaurantRepository(engine).upsert_many(bundle.restaurants)
+        feature_store = RedisFeatureStore.from_url(
+            settings.redis_url, ttl_seconds=settings.feature_ttl_seconds
+        )
+        for user in bundle.users:
+            feature_store.set_user_features(user)
+
+    print(
+        f"Training complete | final_loss={result.loss_history[-1]:.4f} "
+        f"| Recall@{result.val_metrics.k}={result.val_metrics.recall_at_k:.4f} "
+        f"(random={result.random_baseline.recall_at_k:.4f}) "
+        f"| NDCG@{result.val_metrics.k}={result.val_metrics.ndcg_at_k:.4f} "
+        f"(random={result.random_baseline.ndcg_at_k:.4f})"
+    )
+    return artifacts_dir
+
+
+if __name__ == "__main__":
+    run_offline_pipeline(seed_infra=False)

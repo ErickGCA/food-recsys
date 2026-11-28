@@ -1,0 +1,45 @@
+"""HTTP request and response DTOs for the FastAPI serving layer."""
+
+from pydantic import BaseModel, Field
+
+
+class HealthResponse(BaseModel):
+    """Liveness response for GET /health."""
+
+    status: str = "ok"
+
+
+class RecommendRequest(BaseModel):
+    """Payload for POST /recommend."""
+
+    user_id: str = Field(min_length=1, examples=["u_0001"])
+    hour_of_day: int = Field(ge=0, le=23, examples=[20])
+    day_of_week: int = Field(ge=0, le=6, examples=[4])
+    top_k: int = Field(default=10, ge=1, le=50, examples=[10])
+
+
+class RestaurantDTO(BaseModel):
+    """Serialized restaurant catalog metadata."""
+
+    restaurant_id: str
+    name: str
+    cuisine: str
+    price_tier: int
+    rating: float
+    avg_delivery_min: int
+
+
+class RecommendationItemDTO(BaseModel):
+    """Single recommended restaurant with its cosine similarity score."""
+
+    restaurant: RestaurantDTO
+    score: float
+
+
+class RecommendResponse(BaseModel):
+    """Ranked list of restaurant recommendations for the requested context."""
+
+    user_id: str
+    hour_of_day: int
+    day_of_week: int
+    recommendations: list[RecommendationItemDTO]
