@@ -56,15 +56,31 @@ class InstacartDatasetAdapter:
         departments_df = pd.read_csv(raw_dir / "departments.csv")
 
         order_products_path = raw_dir / "order_products__prior.csv"
+        expected_eval_set = "prior"
         if not order_products_path.exists():
             order_products_path = raw_dir / "order_products__train.csv"
-        order_products_df = pd.read_csv(order_products_path)
+            expected_eval_set = "train"
 
-        # Keep the top-N most active users present in order_products for fast CPU training
-        available_order_ids = set(order_products_df["order_id"].unique())
-        eligible_orders = orders_df[orders_df["order_id"].isin(available_order_ids)]
+        # Pick top-N most active users in the target eval_set BEFORE scanning order_products
+        if "eval_set" in orders_df.columns:
+            eligible_orders = orders_df[orders_df["eval_set"] == expected_eval_set]
+        else:
+            eligible_orders = orders_df
         top_users = eligible_orders["user_id"].value_counts().head(self._config.max_users).index
-        orders_df = orders_df[orders_df["user_id"].isin(top_users)].copy()
+        orders_df = eligible_orders[eligible_orders["user_id"].isin(top_users)].copy()
+        target_order_ids = set(orders_df["order_id"].unique())
+
+        # Stream-filter large order_products CSVs in chunks to keep memory usage low
+        chunks: list[pd.DataFrame] = []
+        for chunk in pd.read_csv(order_products_path, chunksize=500_000):
+            filtered = chunk[chunk["order_id"].isin(target_order_ids)]
+            if not filtered.empty:
+                chunks.append(filtered)
+        order_products_df = (
+            pd.concat(chunks, ignore_index=True)
+            if chunks
+            else pd.DataFrame(columns=["order_id", "product_id", "reordered"])
+        )
 
         merged = order_products_df.merge(
             orders_df[
