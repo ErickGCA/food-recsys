@@ -38,6 +38,17 @@ class RecommendationItemDTO(BaseModel):
     score: float
 
 
+class StageTimingsDTO(BaseModel):
+    """Per-stage serving latency breakdown in milliseconds."""
+
+    user_lookup_ms: float
+    user_tower_ms: float
+    faiss_search_ms: float
+    enrichment_ms: float
+    ranking_ms: float
+    total_ms: float
+
+
 class RecommendResponse(BaseModel):
     """Ranked list of restaurant recommendations for the requested context."""
 
@@ -45,6 +56,7 @@ class RecommendResponse(BaseModel):
     hour_of_day: int
     day_of_week: int
     recommendations: list[RecommendationItemDTO]
+    timings_ms: StageTimingsDTO
 
 
 class UserSummaryDTO(BaseModel):

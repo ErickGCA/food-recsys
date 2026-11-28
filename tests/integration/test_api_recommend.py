@@ -60,6 +60,7 @@ def _build_test_client() -> TestClient:
         feature_store=RedisFeatureStore(client=_FakeRedis()),
         query_encoder=query_encoder,
         vector_index=faiss_index,
+        ranker=trained.ranker,
     )
     return TestClient(create_app(service_provider=lambda: service))
 
@@ -90,6 +91,8 @@ class TestFastApiEndpoints:
         assert len(body["recommendations"]) == 5
         scores = [item["score"] for item in body["recommendations"]]
         assert scores == sorted(scores, reverse=True)
+        assert body["timings_ms"]["total_ms"] >= 0.0
+        assert body["timings_ms"]["ranking_ms"] >= 0.0
 
         # Cold-start user
         cold_resp = client.post(

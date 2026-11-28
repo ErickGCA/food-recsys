@@ -13,6 +13,7 @@ from food_recsys.api.schemas import (
     RecommendRequest,
     RecommendResponse,
     RestaurantDTO,
+    StageTimingsDTO,
     UserSummaryDTO,
 )
 from food_recsys.application.recommend_service import RecommendService
@@ -60,7 +61,7 @@ def create_app(
         payload: RecommendRequest,
         service: RecommendService = Depends(get_recommend_service),
     ) -> RecommendResponse:
-        recs = service.recommend(
+        recs, timings = service.recommend_with_timings(
             user_id=payload.user_id,
             hour_of_day=payload.hour_of_day,
             day_of_week=payload.day_of_week,
@@ -87,6 +88,14 @@ def create_app(
             hour_of_day=payload.hour_of_day,
             day_of_week=payload.day_of_week,
             recommendations=items,
+            timings_ms=StageTimingsDTO(
+                user_lookup_ms=timings.user_lookup_ms,
+                user_tower_ms=timings.user_tower_ms,
+                faiss_search_ms=timings.faiss_search_ms,
+                enrichment_ms=timings.enrichment_ms,
+                ranking_ms=timings.ranking_ms,
+                total_ms=timings.total_ms,
+            ),
         )
 
     return app

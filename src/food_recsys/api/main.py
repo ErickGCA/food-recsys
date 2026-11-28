@@ -29,6 +29,7 @@ from food_recsys.infrastructure.data.mock_food_dataset import (
 )
 from food_recsys.infrastructure.ml.preprocessing import FeatureEncoder
 from food_recsys.infrastructure.ml.query_encoder import PyTorchUserQueryEncoder
+from food_recsys.infrastructure.ml.ranker import CrossFeatureRanker
 from food_recsys.infrastructure.ml.trainer import TrainingConfig, TwoTowerTrainer
 from food_recsys.infrastructure.ml.two_tower import TwoTowerConfig, TwoTowerModel
 from food_recsys.infrastructure.storage.postgres_models import (
@@ -99,17 +100,22 @@ def _bootstrap_runtime() -> _RuntimeContainer:
 
     model_path = settings.artifacts_dir / "two_tower.pt"
     encoder_path = settings.artifacts_dir / "encoder.json"
+    ranker_path = settings.artifacts_dir / "ranker.pt"
 
+    ranker: CrossFeatureRanker | None = None
     if model_path.exists() and encoder_path.exists():
         checkpoint = torch.load(model_path, map_location="cpu", weights_only=False)
         model_cfg: TwoTowerConfig = checkpoint["config"]
         model = TwoTowerModel(model_cfg)
         model.load_state_dict(checkpoint["state_dict"])
         encoder = FeatureEncoder.load(encoder_path)
+        if ranker_path.exists():
+            ranker = CrossFeatureRanker.load(ranker_path)
     else:
         trained = TwoTowerTrainer(TrainingConfig(seed=settings.random_seed)).train(bundle)
         model = trained.model
         encoder = trained.encoder
+        ranker = trained.ranker
 
     query_encoder = PyTorchUserQueryEncoder(model, encoder)
     item_ids, item_vectors = query_encoder.encode_catalog(bundle.restaurants)
@@ -140,6 +146,7 @@ def _bootstrap_runtime() -> _RuntimeContainer:
         feature_store=feature_store,
         query_encoder=query_encoder,
         vector_index=faiss_index,
+        ranker=ranker,
     )
     sample_users = [
         UserSummaryDTO(

@@ -69,6 +69,7 @@ def run_offline_pipeline(
         artifacts_dir / "two_tower.pt",
     )
     result.encoder.save(artifacts_dir / "encoder.json")
+    result.ranker.save(artifacts_dir / "ranker.pt")
 
     query_encoder = PyTorchUserQueryEncoder(result.model, result.encoder)
     item_ids, item_vectors = query_encoder.encode_catalog(bundle.restaurants)
@@ -87,12 +88,17 @@ def run_offline_pipeline(
         for user in bundle.users:
             feature_store.set_user_features(user)
 
+    k = result.val_metrics.k
     print(
-        f"Training complete | final_loss={result.loss_history[-1]:.4f} "
-        f"| Recall@{result.val_metrics.k}={result.val_metrics.recall_at_k:.4f} "
-        f"(random={result.random_baseline.recall_at_k:.4f}) "
-        f"| NDCG@{result.val_metrics.k}={result.val_metrics.ndcg_at_k:.4f} "
-        f"(random={result.random_baseline.ndcg_at_k:.4f})"
+        f"Training complete | final_loss={result.loss_history[-1]:.4f}\n"
+        f"  Random Baseline      | Recall@{k}={result.random_baseline.recall_at_k:.4f} "
+        f"| NDCG@{k}={result.random_baseline.ndcg_at_k:.4f}\n"
+        f"  Popularity Baseline  | Recall@{k}={result.popularity_baseline.recall_at_k:.4f} "
+        f"| NDCG@{k}={result.popularity_baseline.ndcg_at_k:.4f}\n"
+        f"  Stage-1 Two-Tower    | Recall@{k}={result.val_metrics.recall_at_k:.4f} "
+        f"| NDCG@{k}={result.val_metrics.ndcg_at_k:.4f}\n"
+        f"  Stage-2 Ranked (MLP) | Recall@{k}={result.ranked_val_metrics.recall_at_k:.4f} "
+        f"| NDCG@{k}={result.ranked_val_metrics.ndcg_at_k:.4f}"
     )
     return artifacts_dir
 
