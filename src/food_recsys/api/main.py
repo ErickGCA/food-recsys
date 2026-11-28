@@ -19,6 +19,10 @@ from food_recsys.api.schemas import EmbeddingPointDTO, UserSummaryDTO
 from food_recsys.application.recommend_service import RecommendService
 from food_recsys.domain.entities import Restaurant
 from food_recsys.infrastructure.config import AppSettings
+from food_recsys.infrastructure.data.instacart_adapter import (
+    InstacartConfig,
+    InstacartDatasetAdapter,
+)
 from food_recsys.infrastructure.data.mock_food_dataset import (
     MockDatasetConfig,
     MockFoodDataset,
@@ -85,7 +89,13 @@ class _RuntimeContainer:
 
 def _bootstrap_runtime() -> _RuntimeContainer:
     settings = AppSettings()
-    bundle = MockFoodDataset(MockDatasetConfig(seed=settings.random_seed)).load()
+    dataset_name = os.getenv("DATASET_SOURCE", "mock").lower()
+    if dataset_name == "instacart":
+        bundle = InstacartDatasetAdapter(
+            InstacartConfig(raw_dir=settings.data_dir / "raw" / "instacart")
+        ).load()
+    else:
+        bundle = MockFoodDataset(MockDatasetConfig(seed=settings.random_seed)).load()
 
     model_path = settings.artifacts_dir / "two_tower.pt"
     encoder_path = settings.artifacts_dir / "encoder.json"
@@ -113,8 +123,9 @@ def _bootstrap_runtime() -> _RuntimeContainer:
 
     user_repo = PostgresUserRepository(engine)
     rest_repo = PostgresRestaurantRepository(engine)
-    user_repo.upsert_many(bundle.users)
-    rest_repo.upsert_many(bundle.restaurants)
+    if not use_external:
+        user_repo.upsert_many(bundle.users)
+        rest_repo.upsert_many(bundle.restaurants)
 
     if use_external:
         feature_store = RedisFeatureStore.from_url(

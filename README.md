@@ -67,10 +67,20 @@ podman exec -it food-recsys-redis redis-cli
 
 ### 4. Plugging in the Real Instacart Dataset
 
-Download the official [Instacart Market Basket CSVs](https://www.kaggle.com/competitions/instacart-market-basket-analysis/data) into `data/raw/instacart/` (`orders.csv`, `products.csv`, `departments.csv`, `order_products__prior.csv`) and run:
+Download the official Instacart CSVs from the public HuggingFace mirror (`attik/Instacart-Market-Basket-Analysis`, no login required):
+
+```bash
+mkdir -p data/raw/instacart
+for f in departments.csv products.csv order_products__train.csv orders.csv; do
+  curl -sL "https://huggingface.co/datasets/attik/Instacart-Market-Basket-Analysis/resolve/main/$f" -o "data/raw/instacart/$f"
+done
+```
+
+Train Two-Tower on real Instacart data, export Parquet tables, seed Postgres + Redis, and launch the visual UI:
 
 ```bash
 uv run python -m food_recsys.cli --dataset instacart --data-dir data/raw/instacart --seed-infra
+DATASET_SOURCE=instacart USE_EXTERNAL_INFRA=1 uv run uvicorn food_recsys.api.main:app --reload
 ```
 
 ---

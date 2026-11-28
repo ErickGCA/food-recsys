@@ -83,10 +83,18 @@
   </div>
 
   <script>
-    const COLORS = {
-      pizza: "#f7768e", burger: "#ff9e64", japanese: "#7aa2f7",
-      brazilian: "#9ece6a", healthy: "#73daca", bakery: "#e0af68"
-    };
+    const PALETTE = [
+      "#f7768e", "#ff9e64", "#7aa2f7", "#9ece6a", "#73daca", "#e0af68",
+      "#bb9af7", "#2ac3de", "#f5a97f", "#a6da95", "#ee99a0", "#8aadf4"
+    ];
+    const COLORS = {};
+    function colorFor(cuisine) {
+      if (!COLORS[cuisine]) {
+        const idx = Object.keys(COLORS).length % PALETTE.length;
+        COLORS[cuisine] = PALETTE[idx];
+      }
+      return COLORS[cuisine];
+    }
     let allPoints = [];
     let highlightedIds = new Set();
 
@@ -114,7 +122,7 @@
         const isHit = highlightedIds.has(p.restaurant_id);
         ctx.beginPath();
         ctx.arc(sx(p.x), sy(p.y), isHit ? 7 : 4, 0, Math.PI * 2);
-        ctx.fillStyle = COLORS[p.cuisine] || "#c0caf5";
+        ctx.fillStyle = colorFor(p.cuisine);
         ctx.globalAlpha = isHit ? 1.0 : 0.45;
         ctx.fill();
         if (isHit) {
@@ -144,7 +152,7 @@
       const list = document.getElementById("recList");
       list.innerHTML = data.recommendations.map((item, idx) => {
         const r = item.restaurant;
-        const color = COLORS[r.cuisine] || "#c0caf5";
+        const color = colorFor(r.cuisine);
         return `
           <div class="rec-card">
             <div>
@@ -169,8 +177,10 @@
         `<option value="${u.user_id}">${u.user_id} (${u.preferred_cuisine}, avg R$${u.avg_ticket.toFixed(0)})</option>`
       ).join("") + `<option value="u_cold_start">u_cold_start (New User / Cold Start)</option>`;
 
-      document.getElementById("legend").innerHTML = Object.entries(COLORS).map(([c, col]) =>
-        `<span><span class="dot" style="background:${col}"></span>${c}</span>`
+      const uniqueCuisines = [...new Set(allPoints.map(p => p.cuisine))].sort();
+      uniqueCuisines.forEach(c => colorFor(c));
+      document.getElementById("legend").innerHTML = uniqueCuisines.slice(0, 12).map(c =>
+        `<span><span class="dot" style="background:${colorFor(c)}"></span>${c}</span>`
       ).join("") + `<span><span class="dot" style="background:#fff"></span>Top-8 Selected</span>`;
 
       sel.addEventListener("change", refreshRecs);

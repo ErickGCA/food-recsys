@@ -60,8 +60,10 @@ class InstacartDatasetAdapter:
             order_products_path = raw_dir / "order_products__train.csv"
         order_products_df = pd.read_csv(order_products_path)
 
-        # Keep the top-N most active users and top-M most popular products for fast CPU training
-        top_users = orders_df["user_id"].value_counts().head(self._config.max_users).index
+        # Keep the top-N most active users present in order_products for fast CPU training
+        available_order_ids = set(order_products_df["order_id"].unique())
+        eligible_orders = orders_df[orders_df["order_id"].isin(available_order_ids)]
+        top_users = eligible_orders["user_id"].value_counts().head(self._config.max_users).index
         orders_df = orders_df[orders_df["user_id"].isin(top_users)].copy()
 
         merged = order_products_df.merge(
