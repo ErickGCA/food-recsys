@@ -98,6 +98,8 @@ Key endpoints:
 - `GET /metrics` — Prometheus metrics
 - `POST /recommend` — Two-stage recommendation (Two-Tower + FAISS + Stage-2 Ranker + optional MMR diversity)
 - `POST /inspect/funnel` — Funnel X-Ray (Stage-1 vs. Stage-2 deltas, closed-hour filter count, 6 cross-features, Redis HIT/MISS)
+- `GET /inspect/epochs` — Training Time Machine (2D PCA embedding snapshots & metrics across epochs `0 -> 12`)
+- `GET /inspect/logq-ab` — LogQ Popularity Bias A/B comparison (Recall@K, NDCG@K, catalog coverage, popularity concentration)
 - `DELETE /cache/users/{user_id}` — Evict a user's Redis cache entry to observe cache miss vs. hit latency (requires `X-API-Key`)
 - `POST /orders` — Idempotent sync order ingestion (requires `X-API-Key` + `Idempotency-Key`)
 - `POST /ingest/orders` & `POST /ingest/orders/async` — Batch and async Redis Streams ingestion

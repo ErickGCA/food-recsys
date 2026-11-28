@@ -170,3 +170,50 @@ class CacheEvictResponse(BaseModel):
 
     user_id: str
     evicted: bool
+
+
+class EpochSnapshotDTO(BaseModel):
+    """Single Training Time Machine checkpoint with 2D PCA item coordinates."""
+
+    epoch: int
+    train_loss: float
+    recall_at_k: float
+    ndcg_at_k: float
+    points: list[EmbeddingPointDTO]
+
+
+class TrainingEpochsResponse(BaseModel):
+    """Response for GET /inspect/epochs."""
+
+    epochs: list[EpochSnapshotDTO]
+
+
+class TopRecommendedItemDTO(BaseModel):
+    """Frequently recommended item inside the LogQ A/B bias breakdown."""
+
+    restaurant_id: str
+    name: str
+    cuisine: str
+    recommended_pct: float
+
+
+class LogQVariantDTO(BaseModel):
+    """Metrics and popularity concentration for one LogQ A/B variant."""
+
+    use_logq: bool
+    recall_at_k: float
+    ndcg_at_k: float
+    catalog_coverage: float
+    avg_recommended_popularity: float
+    top_items: list[TopRecommendedItemDTO]
+
+
+class LogQComparisonResponse(BaseModel):
+    """Response for GET /inspect/logq-ab comparing LogQ ON vs. OFF."""
+
+    k: int
+    with_logq: LogQVariantDTO
+    without_logq: LogQVariantDTO
+    delta_recall_at_k: float
+    delta_ndcg_at_k: float
+    delta_coverage: float

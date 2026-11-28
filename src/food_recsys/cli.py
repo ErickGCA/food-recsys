@@ -21,6 +21,11 @@ from food_recsys.infrastructure.data.mock_food_dataset import (
     MockDatasetConfig,
     MockFoodDataset,
 )
+from food_recsys.infrastructure.ml.inspection_artifacts import (
+    run_logq_ab_comparison,
+    save_epoch_snapshots,
+    save_logq_comparison,
+)
 from food_recsys.infrastructure.ml.query_encoder import PyTorchUserQueryEncoder
 from food_recsys.infrastructure.ml.trainer import TrainingConfig, TwoTowerTrainer
 from food_recsys.infrastructure.storage.postgres_models import (
@@ -56,7 +61,8 @@ def run_offline_pipeline(
     settings = AppSettings()
     source = _build_dataset_source(dataset=dataset, data_dir=data_dir, seed=settings.random_seed)
     bundle = source.load()
-    result = TwoTowerTrainer(TrainingConfig(seed=settings.random_seed)).train(bundle)
+    train_cfg = TrainingConfig(seed=settings.random_seed)
+    result = TwoTowerTrainer(train_cfg).train(bundle)
 
     artifacts_dir = settings.artifacts_dir
     artifacts_dir.mkdir(parents=True, exist_ok=True)
@@ -70,6 +76,10 @@ def run_offline_pipeline(
     )
     result.encoder.save(artifacts_dir / "encoder.json")
     result.ranker.save(artifacts_dir / "ranker.pt")
+    save_epoch_snapshots(result.epoch_snapshots, artifacts_dir / "training_snapshots.json")
+
+    logq_report = run_logq_ab_comparison(bundle, train_cfg, precomputed_with_logq=result)
+    save_logq_comparison(logq_report, artifacts_dir / "logq_comparison.json")
 
     query_encoder = PyTorchUserQueryEncoder(result.model, result.encoder)
     item_ids, item_vectors = query_encoder.encode_catalog(bundle.restaurants)
@@ -98,7 +108,11 @@ def run_offline_pipeline(
         f"  Stage-1 Two-Tower    | Recall@{k}={result.val_metrics.recall_at_k:.4f} "
         f"| NDCG@{k}={result.val_metrics.ndcg_at_k:.4f}\n"
         f"  Stage-2 Ranked (MLP) | Recall@{k}={result.ranked_val_metrics.recall_at_k:.4f} "
-        f"| NDCG@{k}={result.ranked_val_metrics.ndcg_at_k:.4f}"
+        f"| NDCG@{k}={result.ranked_val_metrics.ndcg_at_k:.4f}\n"
+        f"  LogQ A/B Comparison  | WITH Recall@{k}={logq_report.with_logq.recall_at_k:.4f} "
+        f"(cov={logq_report.with_logq.catalog_coverage:.2%}) vs "
+        f"WITHOUT Recall@{k}={logq_report.without_logq.recall_at_k:.4f} "
+        f"(cov={logq_report.without_logq.catalog_coverage:.2%})"
     )
     return artifacts_dir
 

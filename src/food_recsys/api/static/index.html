@@ -81,6 +81,30 @@
       margin-top: 12px; padding: 10px 12px; border-radius: 8px; background: #12151e;
       border: 1px solid var(--border); font-size: 0.78rem; color: var(--muted); line-height: 1.45;
     }
+    .mode-tabs { display: flex; gap: 6px; }
+    .tab-btn {
+      background: #12151e; color: var(--muted); border: 1px solid var(--border);
+      border-radius: 8px; padding: 4px 10px; font-size: 0.74rem; cursor: pointer; font-weight: 600;
+    }
+    .tab-btn.active { background: #232a3d; color: var(--text); border-color: var(--blue); }
+    .tm-bar {
+      display: none; margin-bottom: 10px; padding: 10px 12px; border-radius: 10px;
+      background: #12151e; border: 1px solid var(--border);
+    }
+    .tm-bar.open { display: block; }
+    .tm-row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+    .tm-metrics { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; font-size: 0.76rem; }
+    .ab-panel { margin-top: 20px; }
+    .ab-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-top: 10px; }
+    @media (max-width: 820px) { .ab-grid { grid-template-columns: 1fr; } }
+    .ab-card { background: #12151e; border: 1px solid var(--border); border-radius: 10px; padding: 14px; }
+    .ab-card.winner { border-color: rgba(158, 206, 106, 0.5); }
+    .ab-card h3 { margin: 0 0 10px; font-size: 0.92rem; display: flex; justify-content: space-between; align-items: center; }
+    .ab-stats { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; margin-bottom: 10px; }
+    .stat-box { background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; }
+    .stat-label { font-size: 0.7rem; color: var(--muted); }
+    .stat-val { font-size: 1rem; font-weight: 700; color: var(--text); margin-top: 2px; }
+    .top-list { font-size: 0.76rem; color: var(--muted); margin: 0; padding-left: 16px; line-height: 1.55; }
     .toast {
       position: fixed; bottom: 20px; right: 20px; background: #1e293b; color: #e2e8f0;
       border: 1px solid #38bdf8; border-radius: 10px; padding: 10px 14px; font-size: 0.84rem;
@@ -149,13 +173,36 @@
         <div id="recList">Loading...</div>
       </div>
       <div class="panel">
-        <h2>Learned Embedding Space (2D PCA) &amp; Live User Vector</h2>
+        <h2>
+          <span>Embedding Space (2D PCA)</span>
+          <span class="mode-tabs">
+            <button class="tab-btn active" id="tabLive" type="button">Live Serving</button>
+            <button class="tab-btn" id="tabTimeMachine" type="button">Time Machine</button>
+          </span>
+        </h2>
+        <div class="tm-bar" id="tmBar">
+          <div class="tm-row">
+            <button class="small-btn" id="tmPlayBtn" type="button">&#9654; Play</button>
+            <input id="epochSlider" type="range" min="0" max="0" value="0" style="flex:1;" />
+            <strong id="epochLabel" style="font-size:0.82rem;min-width:74px;text-align:right;">Epoch 0</strong>
+          </div>
+          <div class="tm-metrics" id="tmMetrics"></div>
+        </div>
         <canvas id="embCanvas" width="520" height="420"></canvas>
         <div class="legend" id="legend"></div>
         <div class="explainer">
-          <strong>Try this experiment:</strong> Drag <em>MMR Diversity (&lambda;)</em> from <code>0.00</code> to <code>0.70</code> or set <em>Max / Category = 1</em> and watch the white-outlined Top-8 dots spread across different color clusters in real time. Click <strong>Why?</strong> on any card to inspect the 6 cross-features driving the Stage-2 MLP score.
+          <strong>Try this experiment:</strong> Switch to <em>Time Machine</em> to watch random weights self-organize into semantic clusters from Epoch 0 &rarr; Final. In <em>Live Serving</em>, drag <em>MMR Diversity (&lambda;)</em> or click <strong>Why?</strong> to inspect the Stage-2 MLP features.
         </div>
       </div>
+    </div>
+
+    <div class="panel ab-panel" id="logqPanel" style="display:none;">
+      <h2>
+        <span>LogQ Popularity Bias A/B Lab (Google Two-Tower Sampling Correction)</span>
+        <span id="logqDeltaBadge" class="delta up"></span>
+      </h2>
+      <div class="meta">Same seed, same temporal split, same architecture &mdash; toggling only <code>use_logq_correction</code> during In-Batch Softmax training.</div>
+      <div class="ab-grid" id="logqGrid"></div>
     </div>
   </div>
   <div class="toast" id="toast"></div>
@@ -176,6 +223,10 @@
     let highlightedIds = new Set();
     let userPoint = null;
     const expandedIds = new Set();
+    let mapMode = "live";
+    let epochSnapshots = [];
+    let tmBounds = null;
+    let tmPlayTimer = null;
 
     function mealLabel(h) {
       if (h >= 6 && h <= 10) return "Breakfast";
@@ -215,24 +266,33 @@
       const canvas = document.getElementById("embCanvas");
       const ctx = canvas.getContext("2d");
       ctx.clearRect(0, 0, canvas.width, canvas.height);
-      if (!allPoints.length) return;
 
-      const xs = allPoints.map(p => p.x);
-      const ys = allPoints.map(p => p.y);
-      if (userPoint) { xs.push(userPoint[0]); ys.push(userPoint[1]); }
-      const minX = Math.min(...xs), maxX = Math.max(...xs);
-      const minY = Math.min(...ys), maxY = Math.max(...ys);
+      const isTm = mapMode === "timemachine" && epochSnapshots.length > 0;
+      const snapIdx = Number(document.getElementById("epochSlider").value) || 0;
+      const points = isTm ? epochSnapshots[snapIdx].points : allPoints;
+      if (!points.length) return;
+
+      let minX, maxX, minY, maxY;
+      if (isTm && tmBounds) {
+        ({ minX, maxX, minY, maxY } = tmBounds);
+      } else {
+        const xs = points.map(p => p.x);
+        const ys = points.map(p => p.y);
+        if (!isTm && userPoint) { xs.push(userPoint[0]); ys.push(userPoint[1]); }
+        minX = Math.min(...xs); maxX = Math.max(...xs);
+        minY = Math.min(...ys); maxY = Math.max(...ys);
+      }
       const pad = 32;
       const sx = x => pad + ((x - minX) / (maxX - minX || 1)) * (canvas.width - 2 * pad);
       const sy = y => pad + ((y - minY) / (maxY - minY || 1)) * (canvas.height - 2 * pad);
 
-      if (userPoint) {
+      if (!isTm && userPoint) {
         const ux = sx(userPoint[0]), uy = sy(userPoint[1]);
         ctx.save();
         ctx.setLineDash([4, 4]);
         ctx.strokeStyle = "rgba(255, 255, 255, 0.28)";
         ctx.lineWidth = 1.2;
-        for (const p of allPoints) {
+        for (const p of points) {
           if (!highlightedIds.has(p.restaurant_id)) continue;
           ctx.beginPath();
           ctx.moveTo(ux, uy);
@@ -242,12 +302,12 @@
         ctx.restore();
       }
 
-      for (const p of allPoints) {
-        const isHit = highlightedIds.has(p.restaurant_id);
+      for (const p of points) {
+        const isHit = !isTm && highlightedIds.has(p.restaurant_id);
         ctx.beginPath();
-        ctx.arc(sx(p.x), sy(p.y), isHit ? 6.5 : 3.8, 0, Math.PI * 2);
+        ctx.arc(sx(p.x), sy(p.y), isHit ? 6.5 : (isTm ? 4.4 : 3.8), 0, Math.PI * 2);
         ctx.fillStyle = colorFor(p.cuisine);
-        ctx.globalAlpha = isHit ? 1.0 : 0.42;
+        ctx.globalAlpha = isHit ? 1.0 : (isTm ? 0.85 : 0.42);
         ctx.fill();
         if (isHit) {
           ctx.lineWidth = 2;
@@ -257,7 +317,7 @@
       }
       ctx.globalAlpha = 1.0;
 
-      if (userPoint) {
+      if (!isTm && userPoint) {
         const ux = sx(userPoint[0]), uy = sy(userPoint[1]);
         ctx.save();
         ctx.translate(ux, uy);
@@ -272,6 +332,84 @@
         ctx.font = "bold 11px system-ui, sans-serif";
         ctx.fillText("YOU", ux + 11, uy + 4);
       }
+    }
+
+    function updateTimeMachineReadout() {
+      if (!epochSnapshots.length) return;
+      const idx = Number(document.getElementById("epochSlider").value) || 0;
+      const snap = epochSnapshots[idx];
+      document.getElementById("epochLabel").textContent = `Epoch ${snap.epoch}`;
+      const lossTxt = snap.epoch === 0 ? "untrained" : snap.train_loss.toFixed(4);
+      document.getElementById("tmMetrics").innerHTML = `
+        <span class="pill">Train Loss: <strong>${lossTxt}</strong></span>
+        <span class="pill">Stage-1 Recall@10: <strong>${(snap.recall_at_k * 100).toFixed(2)}%</strong></span>
+        <span class="pill">Stage-1 NDCG@10: <strong>${snap.ndcg_at_k.toFixed(4)}</strong></span>
+      `;
+      drawEmbeddings();
+    }
+
+    function setMapMode(mode) {
+      mapMode = mode;
+      document.getElementById("tabLive").classList.toggle("active", mode === "live");
+      document.getElementById("tabTimeMachine").classList.toggle("active", mode === "timemachine");
+      document.getElementById("tmBar").classList.toggle("open", mode === "timemachine");
+      if (mode !== "timemachine" && tmPlayTimer) {
+        clearInterval(tmPlayTimer);
+        tmPlayTimer = null;
+        document.getElementById("tmPlayBtn").innerHTML = "&#9654; Play";
+      }
+      if (mode === "timemachine") updateTimeMachineReadout();
+      else drawEmbeddings();
+    }
+
+    function togglePlayEpochs() {
+      if (!epochSnapshots.length) return;
+      const btn = document.getElementById("tmPlayBtn");
+      if (tmPlayTimer) {
+        clearInterval(tmPlayTimer);
+        tmPlayTimer = null;
+        btn.innerHTML = "&#9654; Play";
+        return;
+      }
+      btn.innerHTML = "&#10074;&#10074; Pause";
+      const slider = document.getElementById("epochSlider");
+      tmPlayTimer = setInterval(() => {
+        const next = (Number(slider.value) + 1) % epochSnapshots.length;
+        slider.value = String(next);
+        updateTimeMachineReadout();
+      }, 900);
+    }
+
+    function renderLogQPanel(report) {
+      const panel = document.getElementById("logqPanel");
+      panel.style.display = "block";
+      const deltaPct = (report.delta_recall_at_k * 100).toFixed(2);
+      const sign = report.delta_recall_at_k >= 0 ? "+" : "";
+      document.getElementById("logqDeltaBadge").textContent = `LogQ Recall@${report.k} Delta: ${sign}${deltaPct} pp`;
+
+      function card(title, v, isWinner) {
+        const itemsHtml = v.top_items.map(i =>
+          `<li><strong>${i.name}</strong> (${i.cuisine}) &mdash; in <strong>${i.recommended_pct}%</strong> of queries</li>`
+        ).join("");
+        return `
+          <div class="ab-card ${isWinner ? "winner" : ""}">
+            <h3>
+              <span>${title}</span>
+              <span class="delta ${v.use_logq ? "up" : "down"}">${v.use_logq ? "LogQ ON" : "LogQ OFF"}</span>
+            </h3>
+            <div class="ab-stats">
+              <div class="stat-box"><div class="stat-label">Recall@${report.k}</div><div class="stat-val">${(v.recall_at_k * 100).toFixed(2)}%</div></div>
+              <div class="stat-box"><div class="stat-label">NDCG@${report.k}</div><div class="stat-val">${v.ndcg_at_k.toFixed(4)}</div></div>
+              <div class="stat-box"><div class="stat-label">Catalog Coverage</div><div class="stat-val">${(v.catalog_coverage * 100).toFixed(1)}%</div></div>
+              <div class="stat-box"><div class="stat-label">Avg Rec Popularity</div><div class="stat-val">${v.avg_recommended_popularity.toFixed(3)}</div></div>
+            </div>
+            <div class="stat-label" style="margin-bottom:4px;">Top-5 Most Recommended Items (Popularity Concentration):</div>
+            <ol class="top-list">${itemsHtml}</ol>
+          </div>`;
+      }
+      document.getElementById("logqGrid").innerHTML =
+        card("With LogQ Bias Correction", report.with_logq, report.with_logq.recall_at_k >= report.without_logq.recall_at_k) +
+        card("Without LogQ (Raw In-Batch Softmax)", report.without_logq, report.without_logq.recall_at_k > report.with_logq.recall_at_k);
     }
 
     async function evictCache() {
@@ -422,9 +560,32 @@
     }
 
     async function init() {
-      const [usersRes, embRes] = await Promise.all([fetch("/users"), fetch("/embeddings")]);
+      const [usersRes, embRes, epochsRes, logqRes] = await Promise.all([
+        fetch("/users"),
+        fetch("/embeddings"),
+        fetch("/inspect/epochs"),
+        fetch("/inspect/logq-ab")
+      ]);
       const users = await usersRes.json();
       allPoints = await embRes.json();
+      if (epochsRes.ok) {
+        const epData = await epochsRes.json();
+        epochSnapshots = epData.epochs || [];
+        if (epochSnapshots.length) {
+          const slider = document.getElementById("epochSlider");
+          slider.max = String(epochSnapshots.length - 1);
+          slider.value = String(epochSnapshots.length - 1);
+          const allXs = epochSnapshots.flatMap(s => s.points.map(p => p.x));
+          const allYs = epochSnapshots.flatMap(s => s.points.map(p => p.y));
+          tmBounds = {
+            minX: Math.min(...allXs), maxX: Math.max(...allXs),
+            minY: Math.min(...allYs), maxY: Math.max(...allYs)
+          };
+        }
+      }
+      if (logqRes.ok) {
+        renderLogQPanel(await logqRes.json());
+      }
 
       const sel = document.getElementById("userSelect");
       sel.innerHTML = users.map(u =>
@@ -443,6 +604,10 @@
       document.getElementById("diversitySlider").addEventListener("input", refreshRecs);
       document.getElementById("capSelect").addEventListener("change", refreshRecs);
       document.getElementById("evictBtn").addEventListener("click", evictCache);
+      document.getElementById("tabLive").addEventListener("click", () => setMapMode("live"));
+      document.getElementById("tabTimeMachine").addEventListener("click", () => setMapMode("timemachine"));
+      document.getElementById("epochSlider").addEventListener("input", updateTimeMachineReadout);
+      document.getElementById("tmPlayBtn").addEventListener("click", togglePlayEpochs);
       await refreshRecs();
     }
     init();

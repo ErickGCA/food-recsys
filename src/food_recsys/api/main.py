@@ -16,7 +16,14 @@ import torch
 from numpy.typing import NDArray
 
 from food_recsys.api.app import create_app
-from food_recsys.api.schemas import EmbeddingPointDTO, UserSummaryDTO
+from food_recsys.api.schemas import (
+    EmbeddingPointDTO,
+    EpochSnapshotDTO,
+    LogQComparisonResponse,
+    LogQVariantDTO,
+    TopRecommendedItemDTO,
+    UserSummaryDTO,
+)
 from food_recsys.application.order_service import OrderService
 from food_recsys.application.recommend_service import RecommendService
 from food_recsys.domain.entities import Restaurant, User
@@ -29,10 +36,16 @@ from food_recsys.infrastructure.data.mock_food_dataset import (
     MockDatasetConfig,
     MockFoodDataset,
 )
+from food_recsys.infrastructure.ml.inspection_artifacts import (
+    LogQComparisonReport,
+    load_epoch_snapshots,
+    load_logq_comparison,
+    run_logq_ab_comparison,
+)
 from food_recsys.infrastructure.ml.preprocessing import FeatureEncoder
 from food_recsys.infrastructure.ml.query_encoder import PyTorchUserQueryEncoder
 from food_recsys.infrastructure.ml.ranker import CrossFeatureRanker
-from food_recsys.infrastructure.ml.trainer import TrainingConfig, TwoTowerTrainer
+from food_recsys.infrastructure.ml.trainer import EpochSnapshot, TrainingConfig, TwoTowerTrainer
 from food_recsys.infrastructure.ml.two_tower import TwoTowerConfig, TwoTowerModel
 from food_recsys.infrastructure.storage.postgres_models import (
     create_db_engine,
@@ -120,6 +133,8 @@ class _RuntimeContainer:
     pca: _PcaProjector | None
     sample_users: list[UserSummaryDTO]
     embeddings_2d: list[EmbeddingPointDTO]
+    epoch_snapshots: list[EpochSnapshotDTO]
+    logq_ab: LogQComparisonResponse | None
 
     def project_user(self, user_id: str, hour_of_day: int, day_of_week: int) -> tuple[float, float]:
         if self.pca is None:
@@ -135,6 +150,60 @@ class _RuntimeContainer:
         return self.pca.transform_one(vec)
 
 
+def _to_epoch_dtos(snapshots: list[EpochSnapshot]) -> list[EpochSnapshotDTO]:
+    return [
+        EpochSnapshotDTO(
+            epoch=s.epoch,
+            train_loss=s.train_loss,
+            recall_at_k=s.recall_at_k,
+            ndcg_at_k=s.ndcg_at_k,
+            points=[
+                EmbeddingPointDTO(
+                    restaurant_id=p.restaurant_id,
+                    name=p.name,
+                    cuisine=p.cuisine,
+                    x=p.x,
+                    y=p.y,
+                )
+                for p in s.points
+            ],
+        )
+        for s in snapshots
+    ]
+
+
+def _to_logq_dto(report: LogQComparisonReport) -> LogQComparisonResponse:
+    def _variant(v: object) -> LogQVariantDTO:
+        from food_recsys.infrastructure.ml.inspection_artifacts import LogQVariantReport
+
+        assert isinstance(v, LogQVariantReport)
+        return LogQVariantDTO(
+            use_logq=v.use_logq,
+            recall_at_k=v.recall_at_k,
+            ndcg_at_k=v.ndcg_at_k,
+            catalog_coverage=v.catalog_coverage,
+            avg_recommended_popularity=v.avg_recommended_popularity,
+            top_items=[
+                TopRecommendedItemDTO(
+                    restaurant_id=i.restaurant_id,
+                    name=i.name,
+                    cuisine=i.cuisine,
+                    recommended_pct=i.recommended_pct,
+                )
+                for i in v.top_items
+            ],
+        )
+
+    return LogQComparisonResponse(
+        k=report.k,
+        with_logq=_variant(report.with_logq),
+        without_logq=_variant(report.without_logq),
+        delta_recall_at_k=report.delta_recall_at_k,
+        delta_ndcg_at_k=report.delta_ndcg_at_k,
+        delta_coverage=report.delta_coverage,
+    )
+
+
 def _bootstrap_runtime() -> _RuntimeContainer:
     settings = AppSettings()
     dataset_name = os.getenv("DATASET_SOURCE", "mock").lower()
@@ -148,8 +217,13 @@ def _bootstrap_runtime() -> _RuntimeContainer:
     model_path = settings.artifacts_dir / "two_tower.pt"
     encoder_path = settings.artifacts_dir / "encoder.json"
     ranker_path = settings.artifacts_dir / "ranker.pt"
+    snapshots_path = settings.artifacts_dir / "training_snapshots.json"
+    logq_path = settings.artifacts_dir / "logq_comparison.json"
 
     ranker: CrossFeatureRanker | None = None
+    epoch_snapshots_dto: list[EpochSnapshotDTO] = []
+    logq_ab_dto: LogQComparisonResponse | None = None
+
     if model_path.exists() and encoder_path.exists():
         checkpoint = torch.load(model_path, map_location="cpu", weights_only=False)
         model_cfg: TwoTowerConfig = checkpoint["config"]
@@ -158,11 +232,20 @@ def _bootstrap_runtime() -> _RuntimeContainer:
         encoder = FeatureEncoder.load(encoder_path)
         if ranker_path.exists():
             ranker = CrossFeatureRanker.load(ranker_path)
+        if snapshots_path.exists():
+            epoch_snapshots_dto = _to_epoch_dtos(load_epoch_snapshots(snapshots_path))
+        if logq_path.exists():
+            logq_ab_dto = _to_logq_dto(load_logq_comparison(logq_path))
     else:
-        trained = TwoTowerTrainer(TrainingConfig(seed=settings.random_seed)).train(bundle)
+        train_cfg = TrainingConfig(seed=settings.random_seed)
+        trained = TwoTowerTrainer(train_cfg).train(bundle)
         model = trained.model
         encoder = trained.encoder
         ranker = trained.ranker
+        epoch_snapshots_dto = _to_epoch_dtos(trained.epoch_snapshots)
+        logq_ab_dto = _to_logq_dto(
+            run_logq_ab_comparison(bundle, train_cfg, precomputed_with_logq=trained)
+        )
 
     query_encoder = PyTorchUserQueryEncoder(model, encoder)
     item_ids, item_vectors = query_encoder.encode_catalog(bundle.restaurants)
@@ -219,6 +302,8 @@ def _bootstrap_runtime() -> _RuntimeContainer:
         pca=pca,
         sample_users=sample_users,
         embeddings_2d=embeddings_2d,
+        epoch_snapshots=epoch_snapshots_dto,
+        logq_ab=logq_ab_dto,
     )
 
 
@@ -259,6 +344,8 @@ app = create_app(
     event_publisher_provider=_get_stream_broker,
     feature_store_provider=lambda: _get_container().feature_store,
     feature_explainer=_explain_candidate,
+    epochs_provider=lambda: _get_container().epoch_snapshots,
+    logq_ab_provider=lambda: _get_container().logq_ab,
     api_key=_settings.api_key,
     rate_limit_per_minute=_settings.rate_limit_per_minute,
 )

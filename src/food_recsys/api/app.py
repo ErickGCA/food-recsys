@@ -16,8 +16,10 @@ from food_recsys.api.schemas import (
     CreateOrderRequest,
     CreateOrderResponse,
     EmbeddingPointDTO,
+    EpochSnapshotDTO,
     FunnelInspectResponse,
     HealthResponse,
+    LogQComparisonResponse,
     OrderDTO,
     RankedItemInspectionDTO,
     RecommendationItemDTO,
@@ -25,6 +27,7 @@ from food_recsys.api.schemas import (
     RecommendResponse,
     RestaurantDTO,
     StageTimingsDTO,
+    TrainingEpochsResponse,
     UserSummaryDTO,
 )
 from food_recsys.api.security import (
@@ -55,6 +58,8 @@ def create_app(
     event_publisher_provider: Callable[[], OrderEventPublisher] | None = None,
     feature_store_provider: Callable[[], FeatureStore] | None = None,
     feature_explainer: Callable[[User, Restaurant, float], dict[str, float]] | None = None,
+    epochs_provider: Callable[[], list[EpochSnapshotDTO]] | None = None,
+    logq_ab_provider: Callable[[], LogQComparisonResponse | None] | None = None,
     api_key: str | None = None,
     rate_limit_per_minute: int = 120,
 ) -> FastAPI:
@@ -440,5 +445,21 @@ def create_app(
             )
         evicted = feature_store_provider().delete_user_features(user_id)
         return CacheEvictResponse(user_id=user_id, evicted=evicted)
+
+    @app.get("/inspect/epochs", response_model=TrainingEpochsResponse, tags=["inspection"])
+    def inspect_training_epochs() -> TrainingEpochsResponse:
+        if epochs_provider is None:
+            return TrainingEpochsResponse(epochs=[])
+        return TrainingEpochsResponse(epochs=epochs_provider())
+
+    @app.get("/inspect/logq-ab", response_model=LogQComparisonResponse, tags=["inspection"])
+    def inspect_logq_ab() -> LogQComparisonResponse:
+        report = logq_ab_provider() if logq_ab_provider is not None else None
+        if report is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="LogQ A/B comparison artifact not found. Run the offline CLI trainer first.",
+            )
+        return report
 
     return app

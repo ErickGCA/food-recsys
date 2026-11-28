@@ -3,12 +3,14 @@
 from fastapi.testclient import TestClient
 
 from food_recsys.api.app import create_app
+from food_recsys.api.main import _to_epoch_dtos, _to_logq_dto
 from food_recsys.application.order_service import OrderService
 from food_recsys.application.recommend_service import RecommendService
 from food_recsys.infrastructure.data.mock_food_dataset import (
     MockDatasetConfig,
     MockFoodDataset,
 )
+from food_recsys.infrastructure.ml.inspection_artifacts import run_logq_ab_comparison
 from food_recsys.infrastructure.ml.query_encoder import PyTorchUserQueryEncoder
 from food_recsys.infrastructure.ml.trainer import TrainingConfig, TwoTowerTrainer
 from food_recsys.infrastructure.storage.postgres_models import (
@@ -48,9 +50,9 @@ def _build_test_client() -> TestClient:
     bundle = MockFoodDataset(
         MockDatasetConfig(num_users=30, num_restaurants=20, num_interactions=300, seed=42)
     ).load()
-    trained = TwoTowerTrainer(
-        TrainingConfig(epochs=3, batch_size=64, embedding_dim=16, hidden_dim=32, seed=42)
-    ).train(bundle)
+    train_cfg = TrainingConfig(epochs=3, batch_size=64, embedding_dim=16, hidden_dim=32, seed=42)
+    trained = TwoTowerTrainer(train_cfg).train(bundle)
+    logq_report = run_logq_ab_comparison(bundle, train_cfg, precomputed_with_logq=trained)
 
     engine = create_db_engine("sqlite:///:memory:")
     init_schema(engine)
@@ -84,6 +86,8 @@ def _build_test_client() -> TestClient:
             order_service_provider=lambda: order_service,
             feature_store_provider=lambda: feature_store,
             feature_explainer=trained.ranker.explain_candidate,
+            epochs_provider=lambda: _to_epoch_dtos(trained.epoch_snapshots),
+            logq_ab_provider=lambda: _to_logq_dto(logq_report),
         )
     )
 
@@ -236,3 +240,18 @@ class TestFastApiEndpoints:
         )
         assert third.status_code == 200
         assert third.json()["timings_ms"]["cache_hit"] is False
+
+    def test_inspect_epochs_and_logq_ab_endpoints(self) -> None:
+        client = _build_test_client()
+
+        epochs_resp = client.get("/inspect/epochs")
+        assert epochs_resp.status_code == 200
+        epochs_body = epochs_resp.json()
+        assert len(epochs_body["epochs"]) >= 2
+        assert epochs_body["epochs"][0]["epoch"] == 0
+
+        ab_resp = client.get("/inspect/logq-ab")
+        assert ab_resp.status_code == 200
+        ab_body = ab_resp.json()
+        assert ab_body["with_logq"]["use_logq"] is True
+        assert ab_body["without_logq"]["use_logq"] is False

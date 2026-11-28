@@ -2,10 +2,11 @@
 
 import random
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
 import torch
+from numpy.typing import NDArray
 
 from food_recsys.domain.entities import (
     DatasetBundle,
@@ -41,6 +42,30 @@ class TrainingConfig:
     val_ratio: float = 0.2
     eval_k: int = 10
     seed: int = 42
+    snapshot_epochs: tuple[int, ...] = (0, 1, 3, 6, 12)
+    capture_snapshots: bool = True
+
+
+@dataclass(frozen=True)
+class EpochPoint:
+    """2D PCA coordinate of a catalog item at a specific training epoch."""
+
+    restaurant_id: str
+    name: str
+    cuisine: str
+    x: float
+    y: float
+
+
+@dataclass(frozen=True)
+class EpochSnapshot:
+    """Persisted checkpoint capturing embedding geometry and metrics at an epoch."""
+
+    epoch: int
+    train_loss: float
+    recall_at_k: float
+    ndcg_at_k: float
+    points: list[EpochPoint]
 
 
 @dataclass(frozen=True)
@@ -55,6 +80,7 @@ class TrainingResult:
     ranked_val_metrics: RetrievalMetrics
     popularity_baseline: RetrievalMetrics
     random_baseline: RetrievalMetrics
+    epoch_snapshots: list[EpochSnapshot] = field(default_factory=list)
 
 
 class TwoTowerTrainer:
@@ -96,8 +122,32 @@ class TwoTowerTrainer:
         num_samples = u_idx.size(0)
         loss_history: list[float] = []
 
+        target_snapshots: set[int] = set()
+        if self._config.capture_snapshots:
+            target_snapshots = {
+                e for e in self._config.snapshot_epochs if 0 <= e <= self._config.epochs
+            }
+            target_snapshots.add(0)
+            target_snapshots.add(self._config.epochs)
+
+        raw_snapshots: list[tuple[int, float, float, float, NDArray[np.float32]]] = []
+
+        def _capture(epoch_num: int, train_loss: float) -> None:
+            if epoch_num not in target_snapshots:
+                return
+            vecs, metrics = self._snapshot_stage1(
+                model, encoder, bundle.restaurants, users_by_id, val_interactions
+            )
+            raw_snapshots.append(
+                (epoch_num, train_loss, metrics.recall_at_k, metrics.ndcg_at_k, vecs)
+            )
+            model.train()
+
+        # Epoch 0: untrained random weights before any gradient updates
+        _capture(0, 0.0)
+
         model.train()
-        for _epoch in range(self._config.epochs):
+        for epoch_idx in range(1, self._config.epochs + 1):
             perm = torch.randperm(num_samples)
             epoch_loss = 0.0
             num_batches = 0
@@ -127,7 +177,11 @@ class TwoTowerTrainer:
                 epoch_loss += float(loss.item())
                 num_batches += 1
 
-            loss_history.append(epoch_loss / max(num_batches, 1))
+            avg_loss = epoch_loss / max(num_batches, 1)
+            loss_history.append(avg_loss)
+            _capture(epoch_idx, avg_loss)
+
+        epoch_snapshots = self._project_snapshots_shared_pca(raw_snapshots, bundle.restaurants)
 
         ranker, val_metrics, ranked_val_metrics, pop_metrics, baseline_metrics = self._evaluate(
             model,
@@ -148,7 +202,87 @@ class TwoTowerTrainer:
             ranked_val_metrics=ranked_val_metrics,
             popularity_baseline=pop_metrics,
             random_baseline=baseline_metrics,
+            epoch_snapshots=epoch_snapshots,
         )
+
+    def _snapshot_stage1(
+        self,
+        model: TwoTowerModel,
+        encoder: FeatureEncoder,
+        restaurants: list[Restaurant],
+        users_by_id: dict[str, User],
+        val_interactions: list[Interaction],
+    ) -> tuple[NDArray[np.float32], RetrievalMetrics]:
+        """Encode all items and compute Stage-1 retrieval metrics at the current epoch."""
+        model.eval()
+        catalog_ids = [r.restaurant_id for r in restaurants]
+        with torch.no_grad():
+            enc_items = [encoder.encode_restaurant(r) for r in restaurants]
+            item_vecs = model.encode_item(
+                torch.tensor([e.restaurant_idx for e in enc_items], dtype=torch.long),
+                torch.tensor([e.cuisine_idx for e in enc_items], dtype=torch.long),
+                torch.tensor([e.continuous for e in enc_items], dtype=torch.float32),
+            )  # (N_items, D)
+
+            def recommend_stage1(inter: Interaction, k: int) -> list[str]:
+                u_enc = encoder.encode_user_context(
+                    users_by_id[inter.user_id],
+                    hour_of_day=inter.hour_of_day,
+                    day_of_week=inter.day_of_week,
+                )
+                u_vec = model.encode_user(
+                    torch.tensor([u_enc.user_idx], dtype=torch.long),
+                    torch.tensor([u_enc.cuisine_idx], dtype=torch.long),
+                    torch.tensor([u_enc.continuous], dtype=torch.float32),
+                )  # (1, D)
+                scores = torch.matmul(u_vec, item_vecs.T).squeeze(0)  # (N_items,)
+                top_indices = torch.topk(scores, k=min(k, len(catalog_ids))).indices.tolist()
+                return [catalog_ids[i] for i in top_indices]
+
+            metrics = evaluate_retrieval(recommend_stage1, val_interactions, k=self._config.eval_k)
+            vecs_np: NDArray[np.float32] = item_vecs.cpu().numpy().astype(np.float32)
+        return vecs_np, metrics
+
+    def _project_snapshots_shared_pca(
+        self,
+        raw_snapshots: list[tuple[int, float, float, float, NDArray[np.float32]]],
+        restaurants: list[Restaurant],
+    ) -> list[EpochSnapshot]:
+        """Project every epoch snapshot onto the final epoch's 2D PCA basis.
+
+        Sharing a single PCA basis prevents SVD sign flips across epochs so
+        clusters visibly self-organize smoothly from Epoch 0 to the final epoch.
+        """
+        if not raw_snapshots or len(restaurants) < 2:
+            return []
+        final_matrix = raw_snapshots[-1][4]  # (N, D)
+        mean = final_matrix.mean(axis=0)
+        _, _, vt = np.linalg.svd(final_matrix - mean, full_matrices=False)
+        components = vt[:2]  # (2, D)
+
+        projected: list[EpochSnapshot] = []
+        for epoch_num, train_loss, recall_k, ndcg_k, matrix in raw_snapshots:
+            coords = (matrix - mean) @ components.T  # (N, 2)
+            points = [
+                EpochPoint(
+                    restaurant_id=rest.restaurant_id,
+                    name=rest.name,
+                    cuisine=rest.cuisine,
+                    x=round(float(coords[i, 0]), 4),
+                    y=round(float(coords[i, 1]), 4),
+                )
+                for i, rest in enumerate(restaurants)
+            ]
+            projected.append(
+                EpochSnapshot(
+                    epoch=epoch_num,
+                    train_loss=round(train_loss, 4),
+                    recall_at_k=round(recall_k, 4),
+                    ndcg_at_k=round(ndcg_k, 4),
+                    points=points,
+                )
+            )
+        return projected
 
     def _build_tensors(
         self,

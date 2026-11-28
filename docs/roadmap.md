@@ -16,7 +16,7 @@ This roadmap outlines the evolution of `food-recsys` from a production-inspired 
 
 ---
 
-## Phase 2 — Training Time Machine (Visualizing Representation Learning)
+## Phase 2 — Training Time Machine (Visualizing Representation Learning) *(Implemented)*
 
 **Goal**: Show how random weights self-organize into semantic embedding clusters via backpropagation.
 
@@ -27,14 +27,14 @@ This roadmap outlines the evolution of `food-recsys` from a production-inspired 
 
 ---
 
-## Phase 3 — Product Trade-off Playground (Real-World Delivery Levers)
+## Phase 3 — Product Trade-off Playground (Real-World Delivery Levers) *(Implemented)*
 
 **Goal**: Let users experiment interactively with real-world RecSys trade-offs without retraining.
 
 - **Diversity Slider (MMR — Maximal Marginal Relevance)** *(Implemented)*: Parameter `diversity_lambda` (`0.0` pure relevance -> `1.0` exploration) + optional `max_per_category` cap to counter filter bubbles and surface long-tail categories.
-- **LogQ A/B Comparison**: Compare models trained with and without LogQ popularity correction to visualize *Popularity Bias* live.
+- **LogQ A/B Comparison** *(Implemented)*: Compare models trained with and without LogQ popularity correction (`GET /inspect/logq-ab`) to visualize *Popularity Bias* live.
 - **Redis Cache Hit vs. Miss Lab** *(Implemented)*: Endpoint/button to evict a single user's Redis key (`DELETE /cache/users/{user_id}`) so users can observe latency jump on cache miss (PostgreSQL) and drop back to `< 1 ms` on cache hit (Redis).
-- **Cold-Start Journey**: Start from a brand-new user and watch the live `YOU` vector migrate across the embedding space after placing orders via `POST /orders`.
+- **Cold-Start Journey** *(Implemented)*: Start from a brand-new user and watch the live `YOU` vector migrate across the embedding space after placing orders via `POST /orders`.
 
 ---
 
