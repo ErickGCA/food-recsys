@@ -58,3 +58,15 @@ class VectorIndex(Protocol):
     def save(self, path: Path) -> None: ...
 
     def load(self, path: Path) -> None: ...
+
+
+@runtime_checkable
+class UserQueryEncoder(Protocol):
+    """Encodes a user + meal-time context into an L2-normalized query vector."""
+
+    def encode_user_vector(
+        self,
+        user: User,
+        hour_of_day: int,
+        day_of_week: int,
+    ) -> list[float]: ...
