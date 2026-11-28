@@ -70,6 +70,8 @@ class FeatureStore(Protocol):
 
     def get_user_features(self, user_id: str) -> User | None: ...
 
+    def delete_user_features(self, user_id: str) -> bool: ...
+
 
 @runtime_checkable
 class VectorIndex(Protocol):

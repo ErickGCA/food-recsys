@@ -93,11 +93,12 @@ uv run python -m food_recsys.worker --once   # drain one batch and exit
 ```
 
 Key endpoints:
-- `GET /` — Interactive 2D PCA demo UI with live User Tower vector & latency bar
+- `GET /` — Interactive Learning Lab UI (Funnel X-Ray, 2D PCA map + live User Tower vector, MMR Diversity controls, Redis Cache Lab)
 - `GET /docs` — Swagger UI
 - `GET /metrics` — Prometheus metrics
-- `POST /recommend` — Two-stage recommendation (Two-Tower + FAISS + Stage-2 Ranker)
-- `POST /inspect/funnel` — Funnel X-Ray (Stage-1 vs. Stage-2 deltas + 6 cross-features)
+- `POST /recommend` — Two-stage recommendation (Two-Tower + FAISS + Stage-2 Ranker + optional MMR diversity)
+- `POST /inspect/funnel` — Funnel X-Ray (Stage-1 vs. Stage-2 deltas, closed-hour filter count, 6 cross-features, Redis HIT/MISS)
+- `DELETE /cache/users/{user_id}` — Evict a user's Redis cache entry to observe cache miss vs. hit latency (requires `X-API-Key`)
 - `POST /orders` — Idempotent sync order ingestion (requires `X-API-Key` + `Idempotency-Key`)
 - `POST /ingest/orders` & `POST /ingest/orders/async` — Batch and async Redis Streams ingestion
 

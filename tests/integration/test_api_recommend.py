@@ -35,6 +35,14 @@ class _FakeRedis:
     def get(self, name: str) -> str | None:
         return self._data.get(name)
 
+    def delete(self, *names: str) -> int:
+        removed = 0
+        for name in names:
+            if name in self._data:
+                del self._data[name]
+                removed += 1
+        return removed
+
 
 def _build_test_client() -> TestClient:
     bundle = MockFoodDataset(
@@ -74,6 +82,7 @@ def _build_test_client() -> TestClient:
         create_app(
             service_provider=lambda: service,
             order_service_provider=lambda: order_service,
+            feature_store_provider=lambda: feature_store,
             feature_explainer=trained.ranker.explain_candidate,
         )
     )
@@ -177,3 +186,53 @@ class TestFastApiEndpoints:
         assert "retrieval_score" in first["features"]
         assert "user_item_affinity" in first["features"]
         assert body["timings_ms"]["total_ms"] >= 0.0
+
+    def test_recommend_supports_mmr_diversity_and_category_cap(self) -> None:
+        client = _build_test_client()
+        resp = client.post(
+            "/recommend",
+            json={
+                "user_id": "u_0001",
+                "hour_of_day": 20,
+                "day_of_week": 4,
+                "top_k": 4,
+                "diversity_lambda": 0.8,
+                "max_per_category": 1,
+            },
+        )
+        assert resp.status_code == 200
+        recs = resp.json()["recommendations"]
+        assert len(recs) == 4
+        cuisines = [item["restaurant"]["cuisine"] for item in recs]
+        assert len(cuisines) == len(set(cuisines))
+
+    def test_cache_eviction_toggles_redis_hit_and_miss(self) -> None:
+        client = _build_test_client()
+
+        # First lookup misses Redis (populates cache from DB)
+        first = client.post(
+            "/inspect/funnel",
+            json={"user_id": "u_0001", "hour_of_day": 20, "day_of_week": 4, "top_k": 3},
+        )
+        assert first.status_code == 200
+        assert first.json()["timings_ms"]["cache_hit"] is False
+
+        # Second lookup hits Redis
+        second = client.post(
+            "/inspect/funnel",
+            json={"user_id": "u_0001", "hour_of_day": 20, "day_of_week": 4, "top_k": 3},
+        )
+        assert second.status_code == 200
+        assert second.json()["timings_ms"]["cache_hit"] is True
+
+        # Evict cache -> returns evicted=True, next lookup misses again
+        evict = client.delete("/cache/users/u_0001")
+        assert evict.status_code == 200
+        assert evict.json() == {"user_id": "u_0001", "evicted": True}
+
+        third = client.post(
+            "/inspect/funnel",
+            json={"user_id": "u_0001", "hour_of_day": 20, "day_of_week": 4, "top_k": 3},
+        )
+        assert third.status_code == 200
+        assert third.json()["timings_ms"]["cache_hit"] is False

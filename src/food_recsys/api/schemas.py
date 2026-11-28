@@ -12,12 +12,14 @@ class HealthResponse(BaseModel):
 
 
 class RecommendRequest(BaseModel):
-    """Payload for POST /recommend."""
+    """Payload for POST /recommend and POST /inspect/funnel."""
 
     user_id: str = Field(min_length=1, examples=["u_0001"])
     hour_of_day: int = Field(ge=0, le=23, examples=[20])
     day_of_week: int = Field(ge=0, le=6, examples=[4])
     top_k: int = Field(default=10, ge=1, le=50, examples=[10])
+    diversity_lambda: float = Field(default=0.0, ge=0.0, le=1.0, examples=[0.0])
+    max_per_category: int | None = Field(default=None, ge=1, le=20, examples=[2])
 
 
 class RestaurantDTO(BaseModel):
@@ -49,6 +51,7 @@ class StageTimingsDTO(BaseModel):
     enrichment_ms: float
     ranking_ms: float
     total_ms: float
+    cache_hit: bool = False
 
 
 class RecommendResponse(BaseModel):
@@ -159,3 +162,11 @@ class FunnelInspectResponse(BaseModel):
     stage1_candidates: list[RecommendationItemDTO]
     stage2_ranked: list[RankedItemInspectionDTO]
     timings_ms: StageTimingsDTO
+    user_point_2d: tuple[float, float] | None = None
+
+
+class CacheEvictResponse(BaseModel):
+    """Response for DELETE /cache/users/{user_id}."""
+
+    user_id: str
+    evicted: bool

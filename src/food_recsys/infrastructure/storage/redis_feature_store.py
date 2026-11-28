@@ -109,5 +109,20 @@ class RedisFeatureStore:
         payload = raw.decode("utf-8") if isinstance(raw, bytes) else raw
         return User.model_validate_json(payload)
 
+    def delete_user_features(self, user_id: str) -> bool:
+        """Evict a user's cached features from Redis (returns True if key existed)."""
+        delete_fn = getattr(self._client, "delete", None)
+        if delete_fn is None:
+            return False
+        try:
+            removed = int(delete_fn(self._make_key(user_id)))
+            return removed > 0
+        except RedisError as exc:
+            logger.warning(
+                "redis_delete_failed",
+                extra={"user_id": user_id, "error": str(exc)},
+            )
+            return False
+
     def _make_key(self, user_id: str) -> str:
         return f"{self._key_prefix}:{user_id}"

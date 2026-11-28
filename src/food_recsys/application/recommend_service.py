@@ -4,8 +4,9 @@ Depends strictly on domain entities and Hexagonal Ports (no framework imports).
 """
 
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
+from food_recsys.application.diversity import apply_mmr_reranking
 from food_recsys.domain.entities import Recommendation, User
 from food_recsys.domain.ports import (
     CandidateRanker,
@@ -29,6 +30,7 @@ class StageTimingsMs:
     enrichment_ms: float
     ranking_ms: float
     total_ms: float
+    cache_hit: bool = False
 
 
 @dataclass(frozen=True)
@@ -40,6 +42,7 @@ class FunnelSnapshot:
     filtered_out_count: int
     stage2_ranked: list[Recommendation]
     timings_ms: StageTimingsMs
+    stage1_ranks: dict[str, tuple[int, float]] = field(default_factory=dict)
 
 
 class RecommendService:
@@ -68,6 +71,8 @@ class RecommendService:
         day_of_week: int,
         top_k: int = 10,
         only_open: bool = True,
+        diversity_lambda: float = 0.0,
+        max_per_category: int | None = None,
     ) -> list[Recommendation]:
         """Return Top-K ranked recommendations for the given user and meal context."""
         recs, _timings = self.recommend_with_timings(
@@ -76,6 +81,8 @@ class RecommendService:
             day_of_week=day_of_week,
             top_k=top_k,
             only_open=only_open,
+            diversity_lambda=diversity_lambda,
+            max_per_category=max_per_category,
         )
         return recs
 
@@ -86,12 +93,14 @@ class RecommendService:
         day_of_week: int,
         top_k: int = 10,
         only_open: bool = True,
+        diversity_lambda: float = 0.0,
+        max_per_category: int | None = None,
     ) -> tuple[list[Recommendation], StageTimingsMs]:
-        """Retrieve, post-filter, rank, and return per-stage latency timings (ms)."""
+        """Retrieve, post-filter, rank, diversify (MMR), and return stage timings (ms)."""
         t_start = time.perf_counter()
 
         t0 = time.perf_counter()
-        user = self._resolve_user(user_id)
+        user, cache_hit = self._resolve_user(user_id)
         user_lookup_ms = (time.perf_counter() - t0) * 1000.0
 
         t1 = time.perf_counter()
@@ -102,7 +111,12 @@ class RecommendService:
         )
         user_tower_ms = (time.perf_counter() - t1) * 1000.0
 
-        needs_overfetch = only_open or self._ranker is not None
+        needs_overfetch = (
+            only_open
+            or self._ranker is not None
+            or diversity_lambda > 0.0
+            or max_per_category is not None
+        )
         fetch_k = max(top_k * 5, top_k + 40) if needs_overfetch else top_k
 
         t2 = time.perf_counter()
@@ -118,6 +132,7 @@ class RecommendService:
                 enrichment_ms=0.0,
                 ranking_ms=0.0,
                 total_ms=round(total_ms, 3),
+                cache_hit=cache_hit,
             )
 
         t3 = time.perf_counter()
@@ -126,7 +141,7 @@ class RecommendService:
         restaurants_by_id = {r.restaurant_id: r for r in restaurants}
 
         filtered: list[Recommendation] = []
-        pool_limit = max(top_k * 5, 50) if self._ranker is not None else top_k
+        pool_limit = max(top_k * 5, 50) if needs_overfetch else top_k
         for item_id, score in candidates:
             restaurant = restaurants_by_id.get(item_id)
             if restaurant is None:
@@ -140,14 +155,20 @@ class RecommendService:
 
         t4 = time.perf_counter()
         if self._ranker is not None and filtered:
-            ranked = self._ranker.rank(
+            scored_pool = self._ranker.rank(
                 user=user,
                 candidates=filtered,
                 hour_of_day=hour_of_day,
                 day_of_week=day_of_week,
-            )[:top_k]
+            )
         else:
-            ranked = filtered[:top_k]
+            scored_pool = filtered
+        ranked = apply_mmr_reranking(
+            candidates=scored_pool,
+            top_k=top_k,
+            diversity_lambda=diversity_lambda,
+            max_per_category=max_per_category,
+        )
         ranking_ms = (time.perf_counter() - t4) * 1000.0
         total_ms = (time.perf_counter() - t_start) * 1000.0
 
@@ -158,6 +179,7 @@ class RecommendService:
             enrichment_ms=round(enrichment_ms, 3),
             ranking_ms=round(ranking_ms, 3),
             total_ms=round(total_ms, 3),
+            cache_hit=cache_hit,
         )
 
     def inspect_funnel(
@@ -167,12 +189,14 @@ class RecommendService:
         day_of_week: int,
         top_k: int = 10,
         only_open: bool = True,
+        diversity_lambda: float = 0.0,
+        max_per_category: int | None = None,
     ) -> FunnelSnapshot:
         """Execute the full funnel and return Stage-1, filter count, and Stage-2 results."""
         t_start = time.perf_counter()
 
         t0 = time.perf_counter()
-        user = self._resolve_user(user_id)
+        user, cache_hit = self._resolve_user(user_id)
         user_lookup_ms = (time.perf_counter() - t0) * 1000.0
 
         t1 = time.perf_counter()
@@ -207,15 +231,25 @@ class RecommendService:
 
         t4 = time.perf_counter()
         pool = filtered[: max(top_k * 5, 50)]
+        stage1_ranks = {
+            rec.restaurant.restaurant_id: (rank, rec.score)
+            for rank, rec in enumerate(pool, start=1)
+        }
         if self._ranker is not None and pool:
-            stage2 = self._ranker.rank(
+            scored_pool = self._ranker.rank(
                 user=user,
                 candidates=pool,
                 hour_of_day=hour_of_day,
                 day_of_week=day_of_week,
-            )[:top_k]
+            )
         else:
-            stage2 = pool[:top_k]
+            scored_pool = pool
+        stage2 = apply_mmr_reranking(
+            candidates=scored_pool,
+            top_k=top_k,
+            diversity_lambda=diversity_lambda,
+            max_per_category=max_per_category,
+        )
         ranking_ms = (time.perf_counter() - t4) * 1000.0
         total_ms = (time.perf_counter() - t_start) * 1000.0
 
@@ -224,6 +258,7 @@ class RecommendService:
             stage1_candidates=filtered[:top_k],
             filtered_out_count=filtered_out_count,
             stage2_ranked=stage2,
+            stage1_ranks=stage1_ranks,
             timings_ms=StageTimingsMs(
                 user_lookup_ms=round(user_lookup_ms, 3),
                 user_tower_ms=round(user_tower_ms, 3),
@@ -231,21 +266,25 @@ class RecommendService:
                 enrichment_ms=round(enrichment_ms, 3),
                 ranking_ms=round(ranking_ms, 3),
                 total_ms=round(total_ms, 3),
+                cache_hit=cache_hit,
             ),
         )
 
-    def _resolve_user(self, user_id: str) -> User:
+    def _resolve_user(self, user_id: str) -> tuple[User, bool]:
         cached = self._feature_store.get_user_features(user_id)
         if cached is not None:
-            return cached
+            return cached, True
 
         stored = self._user_repo.get_by_id(user_id)
         if stored is not None:
             self._feature_store.set_user_features(stored)
-            return stored
+            return stored, False
 
-        return User(
-            user_id=user_id,
-            avg_ticket=DEFAULT_COLD_START_TICKET,
-            preferred_cuisine="unknown",
+        return (
+            User(
+                user_id=user_id,
+                avg_ticket=DEFAULT_COLD_START_TICKET,
+                preferred_cuisine="unknown",
+            ),
+            False,
         )

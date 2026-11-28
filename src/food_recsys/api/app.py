@@ -12,6 +12,7 @@ from food_recsys.api.schemas import (
     AsyncOrderAcceptedResponse,
     BatchOrderRequest,
     BatchOrderResponse,
+    CacheEvictResponse,
     CreateOrderRequest,
     CreateOrderResponse,
     EmbeddingPointDTO,
@@ -34,7 +35,7 @@ from food_recsys.api.security import (
 from food_recsys.application.order_service import OrderService, RestaurantNotFoundError
 from food_recsys.application.recommend_service import RecommendService
 from food_recsys.domain.entities import Restaurant, User
-from food_recsys.domain.ports import OrderEventPublisher
+from food_recsys.domain.ports import FeatureStore, OrderEventPublisher
 from food_recsys.infrastructure.observability import (
     ORDERS_INGESTED_TOTAL,
     STAGE_LATENCY_MS,
@@ -52,6 +53,7 @@ def create_app(
     order_service_provider: Callable[[], OrderService] | None = None,
     user_point_provider: Callable[[str, int, int], tuple[float, float]] | None = None,
     event_publisher_provider: Callable[[], OrderEventPublisher] | None = None,
+    feature_store_provider: Callable[[], FeatureStore] | None = None,
     feature_explainer: Callable[[User, Restaurant, float], dict[str, float]] | None = None,
     api_key: str | None = None,
     rate_limit_per_minute: int = 120,
@@ -129,6 +131,8 @@ def create_app(
             hour_of_day=payload.hour_of_day,
             day_of_week=payload.day_of_week,
             top_k=payload.top_k,
+            diversity_lambda=payload.diversity_lambda,
+            max_per_category=payload.max_per_category,
         )
         STAGE_LATENCY_MS.labels(stage="redis").observe(timings.user_lookup_ms)
         STAGE_LATENCY_MS.labels(stage="user_tower").observe(timings.user_tower_ms)
@@ -169,6 +173,7 @@ def create_app(
                 enrichment_ms=timings.enrichment_ms,
                 ranking_ms=timings.ranking_ms,
                 total_ms=timings.total_ms,
+                cache_hit=timings.cache_hit,
             ),
             user_point_2d=user_point_2d,
         )
@@ -335,8 +340,10 @@ def create_app(
             hour_of_day=payload.hour_of_day,
             day_of_week=payload.day_of_week,
             top_k=payload.top_k,
+            diversity_lambda=payload.diversity_lambda,
+            max_per_category=payload.max_per_category,
         )
-        stage1_rank_by_id = {
+        stage1_rank_by_id = snapshot.stage1_ranks or {
             rec.restaurant.restaurant_id: (rank, rec.score)
             for rank, rec in enumerate(snapshot.stage1_candidates, start=1)
         }
@@ -390,6 +397,11 @@ def create_app(
                 )
             )
 
+        user_point_2d = (
+            user_point_provider(payload.user_id, payload.hour_of_day, payload.day_of_week)
+            if user_point_provider is not None
+            else None
+        )
         t = snapshot.timings_ms
         return FunnelInspectResponse(
             user=UserSummaryDTO(
@@ -409,7 +421,24 @@ def create_app(
                 enrichment_ms=t.enrichment_ms,
                 ranking_ms=t.ranking_ms,
                 total_ms=t.total_ms,
+                cache_hit=t.cache_hit,
             ),
+            user_point_2d=user_point_2d,
         )
+
+    @app.delete(
+        "/cache/users/{user_id}",
+        response_model=CacheEvictResponse,
+        tags=["cache"],
+        dependencies=[Depends(verify_api_key)],
+    )
+    def evict_user_cache(user_id: str) -> CacheEvictResponse:
+        if feature_store_provider is None:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="FeatureStore is not configured.",
+            )
+        evicted = feature_store_provider().delete_user_features(user_id)
+        return CacheEvictResponse(user_id=user_id, evicted=evicted)
 
     return app

@@ -61,6 +61,14 @@ class _LocalDictRedis:
     def get(self, name: str) -> str | None:
         return self._data.get(name)
 
+    def delete(self, *names: str) -> int:
+        removed = 0
+        for name in names:
+            if name in self._data:
+                del self._data[name]
+                removed += 1
+        return removed
+
 
 @dataclass
 class _PcaProjector:
@@ -249,6 +257,7 @@ app = create_app(
     order_service_provider=lambda: _get_container().order_service,
     user_point_provider=lambda uid, h, d: _get_container().project_user(uid, h, d),
     event_publisher_provider=_get_stream_broker,
+    feature_store_provider=lambda: _get_container().feature_store,
     feature_explainer=_explain_candidate,
     api_key=_settings.api_key,
     rate_limit_per_minute=_settings.rate_limit_per_minute,
