@@ -1,20 +1,85 @@
 # Food RecSys — Two-Tower Neural Network + FAISS + FastAPI
 
-A production-inspired **Food Delivery Recommendation System** designed around Clean/Hexagonal Architecture, PyTorch Two-Tower retrieval, FAISS vector search, and FastAPI.
+A production-inspired **Food Delivery Recommendation System** built with Clean/Hexagonal Architecture, a custom **Two-Tower Neural Network (PyTorch)**, **FAISS** vector search, **PostgreSQL 16**, **Redis 7**, and **FastAPI**.
 
 ## Architecture Overview
 
-- **Offline Pipeline**: Dataset Adapter (Mock -> Instacart/Yelp) -> Temporal Split & Feature Encoding -> Two-Tower PyTorch Model -> L2-Normalized Item Embeddings -> FAISS Index.
-- **Online Serving**: FastAPI (`POST /recommend`) -> Redis Online Feature Store -> User Tower Embedding (User + Meal Time Context) -> FAISS Top-K Nearest Neighbor Search -> PostgreSQL Metadata Enrichment.
+- **Offline Pipeline**: `DatasetSource` (`MockFoodDataset` or `InstacartDatasetAdapter`) → Temporal Train/Val Split & Cyclical Time Encoding → Two-Tower PyTorch Model (In-Batch Softmax Loss + L2 Normalization) → FAISS `IndexFlatIP` + Parquet / PostgreSQL / Redis.
+- **Online Serving**: FastAPI (`POST /recommend`) → Redis Online Feature Store (cache-aside) → User Tower (1 forward pass) → FAISS Top-K retrieval → Open-hour business post-filter → PostgreSQL catalog enrichment.
 
-See [docs/architecture.md](docs/architecture.md) and [docs/adr/](docs/adr/) for full architectural rationale.
+See [docs/architecture.md](docs/architecture.md) and [docs/adr/](docs/adr/) for detailed design decisions.
 
-## Quickstart (with `uv` & Docker/Podman)
+---
+
+## Quickstart
+
+### 1. Install dependencies (with `uv`)
 
 ```bash
-docker compose up -d   # or: podman compose up -d
 uv sync
-uv run pytest
+```
+
+### 2. Zero-infra local demo (fastest way to run)
+
+```bash
+# Train Two-Tower and export artifacts/
+uv run python -m food_recsys.cli
+
+# Launch FastAPI + interactive 2D PCA demo UI
+uv run uvicorn food_recsys.api.main:app --reload
+```
+
+Open in your browser:
+- **Interactive Demo + 2D Embedding Map**: `http://localhost:8000/`
+- **Swagger UI**: `http://localhost:8000/docs`
+
+### 3. Full stack with PostgreSQL 16 + Redis 7 (Podman / Docker)
+
+Copy `.env.example` to `.env` (uses ports `5433` for Postgres and `6380` for Redis):
+
+```bash
+cp .env.example .env
+
+# Option A: Docker Compose
+docker compose up -d
+
+# Option B: Podman (if containers already exist after reboot: `podman start food-recsys-postgres food-recsys-redis`)
+podman run -d --name food-recsys-postgres -e POSTGRES_USER=recsys -e POSTGRES_PASSWORD=recsys -e POSTGRES_DB=food_recsys -p 5433:5432 docker.io/library/postgres:16-alpine
+podman run -d --name food-recsys-redis -p 6380:6379 docker.io/library/redis:7-alpine redis-server --appendonly yes
+```
+
+Train, populate PostgreSQL + Redis, and run the API against real infrastructure:
+
+```bash
+uv run python -m food_recsys.cli --seed-infra
+USE_EXTERNAL_INFRA=1 uv run uvicorn food_recsys.api.main:app --reload
+```
+
+Inspect live data inside the containers:
+
+```bash
+# PostgreSQL shell
+podman exec -it food-recsys-postgres psql -U recsys -d food_recsys
+
+# Redis CLI
+podman exec -it food-recsys-redis redis-cli
+```
+
+### 4. Plugging in the Real Instacart Dataset
+
+Download the official [Instacart Market Basket CSVs](https://www.kaggle.com/competitions/instacart-market-basket-analysis/data) into `data/raw/instacart/` (`orders.csv`, `products.csv`, `departments.csv`, `order_products__prior.csv`) and run:
+
+```bash
+uv run python -m food_recsys.cli --dataset instacart --data-dir data/raw/instacart --seed-infra
+```
+
+---
+
+## Quality Gates
+
+```bash
 uv run ruff check .
+uv run ruff format --check .
 uv run mypy src tests
+uv run pytest
 ```
