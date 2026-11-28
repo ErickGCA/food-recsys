@@ -2,8 +2,10 @@
 
 Run via:
     uv run python -m food_recsys.cli
+    uv run python -m food_recsys.cli --seed-infra
 """
 
+import argparse
 from pathlib import Path
 
 import torch
@@ -73,4 +75,11 @@ def run_offline_pipeline(seed_infra: bool = False) -> Path:
 
 
 if __name__ == "__main__":
-    run_offline_pipeline(seed_infra=False)
+    parser = argparse.ArgumentParser(description="Train Two-Tower model and export artifacts.")
+    parser.add_argument(
+        "--seed-infra",
+        action="store_true",
+        help="Also populate PostgreSQL catalog/users and warm Redis Feature Store.",
+    )
+    args = parser.parse_args()
+    run_offline_pipeline(seed_infra=bool(args.seed_infra))
