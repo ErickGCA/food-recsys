@@ -5,8 +5,9 @@ from collections.abc import Sequence
 from sqlalchemy import Engine, select
 from sqlalchemy.orm import Session, sessionmaker
 
-from food_recsys.domain.entities import Restaurant, User
+from food_recsys.domain.entities import Order, Restaurant, User
 from food_recsys.infrastructure.storage.postgres_models import (
+    OrderRecord,
     RestaurantRecord,
     UserRecord,
 )
@@ -93,3 +94,42 @@ class PostgresRestaurantRepository:
             open_hour=record.open_hour,
             close_hour=record.close_hour,
         )
+
+
+class PostgresOrderRepository:
+    """Operational persistence adapter for online orders (PostgreSQL via SQLAlchemy)."""
+
+    def __init__(self, engine: Engine) -> None:
+        self._session_factory: sessionmaker[Session] = sessionmaker(bind=engine)
+
+    def create(self, order: Order) -> None:
+        with self._session_factory() as session:
+            session.add(
+                OrderRecord(
+                    order_id=order.order_id,
+                    user_id=order.user_id,
+                    restaurant_id=order.restaurant_id,
+                    order_value=order.order_value,
+                    created_at=order.created_at,
+                )
+            )
+            session.commit()
+
+    def list_by_user(self, user_id: str) -> list[Order]:
+        with self._session_factory() as session:
+            stmt = (
+                select(OrderRecord)
+                .where(OrderRecord.user_id == user_id)
+                .order_by(OrderRecord.created_at.asc())
+            )
+            records = session.scalars(stmt).all()
+            return [
+                Order(
+                    order_id=r.order_id,
+                    user_id=r.user_id,
+                    restaurant_id=r.restaurant_id,
+                    order_value=r.order_value,
+                    created_at=r.created_at,
+                )
+                for r in records
+            ]
