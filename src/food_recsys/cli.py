@@ -3,6 +3,7 @@
 Run via:
     uv run python -m food_recsys.cli
     uv run python -m food_recsys.cli --seed-infra
+    uv run python -m food_recsys.cli --dataset instacart --data-dir data/raw/instacart --seed-infra
 """
 
 import argparse
@@ -10,7 +11,12 @@ from pathlib import Path
 
 import torch
 
+from food_recsys.domain.ports import DatasetSource
 from food_recsys.infrastructure.config import AppSettings
+from food_recsys.infrastructure.data.instacart_adapter import (
+    InstacartConfig,
+    InstacartDatasetAdapter,
+)
 from food_recsys.infrastructure.data.mock_food_dataset import (
     MockDatasetConfig,
     MockFoodDataset,
@@ -29,10 +35,27 @@ from food_recsys.infrastructure.storage.redis_feature_store import RedisFeatureS
 from food_recsys.infrastructure.vector_db.faiss_index import FaissVectorIndex
 
 
-def run_offline_pipeline(seed_infra: bool = False) -> Path:
-    """Train Two-Tower on MockFoodDataset, export artifacts, and optionally seed DB/Redis."""
+def _build_dataset_source(dataset: str, data_dir: Path | None, seed: int) -> DatasetSource:
+    if dataset == "instacart":
+        raw_dir = data_dir or Path("data/raw/instacart")
+        return InstacartDatasetAdapter(
+            InstacartConfig(
+                raw_dir=raw_dir,
+                export_parquet_dir=Path("data/processed/instacart"),
+            )
+        )
+    return MockFoodDataset(MockDatasetConfig(seed=seed))
+
+
+def run_offline_pipeline(
+    seed_infra: bool = False,
+    dataset: str = "mock",
+    data_dir: Path | None = None,
+) -> Path:
+    """Train Two-Tower on the chosen DatasetSource, export artifacts, and optionally seed infra."""
     settings = AppSettings()
-    bundle = MockFoodDataset(MockDatasetConfig(seed=settings.random_seed)).load()
+    source = _build_dataset_source(dataset=dataset, data_dir=data_dir, seed=settings.random_seed)
+    bundle = source.load()
     result = TwoTowerTrainer(TrainingConfig(seed=settings.random_seed)).train(bundle)
 
     artifacts_dir = settings.artifacts_dir
@@ -77,9 +100,25 @@ def run_offline_pipeline(seed_infra: bool = False) -> Path:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Train Two-Tower model and export artifacts.")
     parser.add_argument(
+        "--dataset",
+        choices=["mock", "instacart"],
+        default="mock",
+        help="Dataset source adapter to train on (default: mock).",
+    )
+    parser.add_argument(
+        "--data-dir",
+        type=Path,
+        default=None,
+        help="Path to raw CSV directory when using --dataset instacart.",
+    )
+    parser.add_argument(
         "--seed-infra",
         action="store_true",
         help="Also populate PostgreSQL catalog/users and warm Redis Feature Store.",
     )
     args = parser.parse_args()
-    run_offline_pipeline(seed_infra=bool(args.seed_infra))
+    run_offline_pipeline(
+        seed_infra=bool(args.seed_infra),
+        dataset=str(args.dataset),
+        data_dir=args.data_dir,
+    )
