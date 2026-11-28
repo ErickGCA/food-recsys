@@ -32,7 +32,7 @@ class TestMockFoodDataset:
         bundle = MockFoodDataset(cfg).load()
 
         user_ids = {u.user_id for u in bundle.users}
-        restaurant_ids = {r.restaurant_id for r in bundle.restaurants}
+        restaurants_by_id = {r.restaurant_id: r for r in bundle.restaurants}
 
         assert len(bundle.users) == 30
         assert len(bundle.restaurants) == 20
@@ -43,9 +43,10 @@ class TestMockFoodDataset:
 
         for interaction in bundle.interactions:
             assert interaction.user_id in user_ids
-            assert interaction.restaurant_id in restaurant_ids
+            assert interaction.restaurant_id in restaurants_by_id
             assert interaction.hour_of_day == interaction.timestamp.hour
             assert interaction.day_of_week == interaction.timestamp.weekday()
+            assert restaurants_by_id[interaction.restaurant_id].is_open_at(interaction.hour_of_day)
 
     def test_encodes_realistic_meal_time_signal(self) -> None:
         # Given a larger synthetic sample

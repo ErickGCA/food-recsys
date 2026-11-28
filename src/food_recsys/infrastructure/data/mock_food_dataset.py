@@ -77,6 +77,16 @@ _BASE_TICKET_BY_TIER: dict[int, float] = {
     4: 120.0,
 }
 
+# Realistic operating hours (open_hour, close_hour); close < open means overnight
+_OPERATING_HOURS_BY_CUISINE: dict[str, tuple[int, int]] = {
+    "bakery": (6, 19),
+    "healthy": (8, 21),
+    "brazilian": (10, 22),
+    "japanese": (11, 23),
+    "pizza": (17, 2),
+    "burger": (11, 3),
+}
+
 
 @dataclass(frozen=True)
 class MockDatasetConfig:
@@ -100,20 +110,15 @@ def _meal_window(hour: int) -> str:
 
 
 def _sample_order_hour(rng: random.Random) -> int:
-    """Sample realistic delivery order hours concentrated around lunch and dinner."""
-    windows = [
-        (7, 10, 0.14),  # breakfast
-        (11, 14, 0.34),  # lunch peak
-        (18, 22, 0.44),  # dinner peak
-        (23, 23, 0.08),  # late night
-    ]
+    """Sample realistic delivery order hours including late-night (00:00..02:00)."""
     r = rng.random()
-    cumulative = 0.0
-    for start_h, end_h, prob in windows:
-        cumulative += prob
-        if r <= cumulative:
-            return rng.randint(start_h, end_h)
-    return 20
+    if r < 0.14:
+        return rng.randint(6, 10)  # breakfast
+    if r < 0.46:
+        return rng.randint(11, 14)  # lunch peak
+    if r < 0.88:
+        return rng.randint(18, 22)  # dinner peak
+    return rng.choice([23, 0, 1, 2])  # late night
 
 
 class MockFoodDataset:
@@ -137,6 +142,7 @@ class MockFoodDataset:
             price_tier = rng.randint(1, 4)
             rating = round(rng.uniform(3.6, 5.0), 2)
             avg_delivery_min = rng.randint(15, 60)
+            open_hour, close_hour = _OPERATING_HOURS_BY_CUISINE[cuisine]
             restaurants.append(
                 Restaurant(
                     restaurant_id=f"r_{idx:04d}",
@@ -145,6 +151,8 @@ class MockFoodDataset:
                     price_tier=price_tier,
                     rating=rating,
                     avg_delivery_min=avg_delivery_min,
+                    open_hour=open_hour,
+                    close_hour=close_hour,
                 )
             )
         return restaurants
@@ -183,10 +191,11 @@ class MockFoodDataset:
 
             window = _meal_window(hour)
             meal_weights = _MEAL_CUISINE_WEIGHTS[window]
+            open_restaurants = [r for r in restaurants if r.is_open_at(hour)] or restaurants
 
             # Combine meal-time context, user cuisine affinity, price fit, and rating
             weights: list[float] = []
-            for rest in restaurants:
+            for rest in open_restaurants:
                 w = meal_weights[rest.cuisine]
                 if rest.cuisine == user.preferred_cuisine:
                     w *= 3.5
@@ -196,7 +205,7 @@ class MockFoodDataset:
                 w *= 0.5 + (rest.rating - 3.5) * 0.4
                 weights.append(w)
 
-            chosen = rng.choices(restaurants, weights=weights, k=1)[0]
+            chosen = rng.choices(open_restaurants, weights=weights, k=1)[0]
             order_value = round(
                 _BASE_TICKET_BY_TIER[chosen.price_tier] * rng.uniform(0.8, 1.3),
                 2,
