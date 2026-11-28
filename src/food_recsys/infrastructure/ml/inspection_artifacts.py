@@ -14,7 +14,11 @@ import torch
 
 from food_recsys.domain.entities import DatasetBundle, Interaction, Restaurant, User
 from food_recsys.infrastructure.ml.metrics import evaluate_retrieval
-from food_recsys.infrastructure.ml.preprocessing import FeatureEncoder, temporal_train_val_split
+from food_recsys.infrastructure.ml.preprocessing import (
+    FeatureEncoder,
+    build_leak_free_profiles,
+    temporal_three_way_split,
+)
 from food_recsys.infrastructure.ml.trainer import (
     EpochPoint,
     EpochSnapshot,
@@ -171,12 +175,20 @@ def run_logq_ab_comparison(
     precomputed_with_logq: TrainingResult | None = None,
 ) -> LogQComparisonReport:
     """Compare Two-Tower trained WITH vs. WITHOUT LogQ popularity bias correction."""
-    train_interactions, val_interactions = temporal_train_val_split(
+    stage1_train, _stage2_train, test_interactions = temporal_three_way_split(
         bundle.interactions,
-        val_ratio=config.val_ratio,
+        ranker_ratio=config.ranker_val_ratio,
+        test_ratio=config.val_ratio,
     )
-    users_by_id = {u.user_id: u for u in bundle.users}
-    restaurants_by_id = {r.restaurant_id: r for r in bundle.restaurants}
+    if config.recompute_profiles_from_train:
+        users, restaurants = build_leak_free_profiles(
+            bundle.users, bundle.restaurants, stage1_train
+        )
+    else:
+        users, restaurants = list(bundle.users), list(bundle.restaurants)
+
+    users_by_id = {u.user_id: u for u in users}
+    restaurants_by_id = {r.restaurant_id: r for r in restaurants}
 
     if precomputed_with_logq is not None:
         with_res = precomputed_with_logq
@@ -190,22 +202,22 @@ def run_logq_ab_comparison(
     with_report = _evaluate_variant_bias(
         model=with_res.model,
         encoder=with_res.encoder,
-        restaurants=bundle.restaurants,
+        restaurants=restaurants,
         users_by_id=users_by_id,
         restaurants_by_id=restaurants_by_id,
-        train_interactions=train_interactions,
-        val_interactions=val_interactions,
+        train_interactions=stage1_train,
+        val_interactions=test_interactions,
         k=config.eval_k,
         use_logq=True,
     )
     without_report = _evaluate_variant_bias(
         model=without_res.model,
         encoder=without_res.encoder,
-        restaurants=bundle.restaurants,
+        restaurants=restaurants,
         users_by_id=users_by_id,
         restaurants_by_id=restaurants_by_id,
-        train_interactions=train_interactions,
-        val_interactions=val_interactions,
+        train_interactions=stage1_train,
+        val_interactions=test_interactions,
         k=config.eval_k,
         use_logq=False,
     )

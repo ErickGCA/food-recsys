@@ -16,7 +16,12 @@ from food_recsys.domain.entities import (
     User,
 )
 from food_recsys.infrastructure.ml.metrics import RetrievalMetrics, evaluate_retrieval
-from food_recsys.infrastructure.ml.preprocessing import FeatureEncoder, temporal_train_val_split
+from food_recsys.infrastructure.ml.preprocessing import (
+    UNK_IDX,
+    FeatureEncoder,
+    build_leak_free_profiles,
+    temporal_three_way_split,
+)
 from food_recsys.infrastructure.ml.ranker import CrossFeatureRanker
 from food_recsys.infrastructure.ml.two_tower import TwoTowerConfig, TwoTowerModel
 
@@ -39,7 +44,10 @@ class TrainingConfig:
     hidden_dim: int = 64
     temperature: float = 0.07
     use_logq_correction: bool = True
+    ranker_val_ratio: float = 0.2
     val_ratio: float = 0.2
+    user_id_dropout: float = 0.15
+    recompute_profiles_from_train: bool = True
     eval_k: int = 10
     seed: int = 42
     snapshot_epochs: tuple[int, ...] = (0, 1, 3, 6, 12)
@@ -80,6 +88,8 @@ class TrainingResult:
     ranked_val_metrics: RetrievalMetrics
     popularity_baseline: RetrievalMetrics
     random_baseline: RetrievalMetrics
+    discovery_val_metrics: RetrievalMetrics
+    cold_start_val_metrics: RetrievalMetrics
     epoch_snapshots: list[EpochSnapshot] = field(default_factory=list)
 
 
@@ -91,12 +101,20 @@ class TwoTowerTrainer:
 
     def train(self, bundle: DatasetBundle) -> TrainingResult:
         seed_everything(self._config.seed)
-        train_interactions, val_interactions = temporal_train_val_split(
+        stage1_train, stage2_train, test_interactions = temporal_three_way_split(
             bundle.interactions,
-            val_ratio=self._config.val_ratio,
+            ranker_ratio=self._config.ranker_val_ratio,
+            test_ratio=self._config.val_ratio,
         )
 
-        encoder = FeatureEncoder().fit(bundle.users, bundle.restaurants)
+        if self._config.recompute_profiles_from_train:
+            users, restaurants = build_leak_free_profiles(
+                bundle.users, bundle.restaurants, stage1_train
+            )
+        else:
+            users, restaurants = list(bundle.users), list(bundle.restaurants)
+
+        encoder = FeatureEncoder().fit(users, restaurants)
         model_config = TwoTowerConfig(
             num_users=encoder.num_users,
             num_restaurants=encoder.num_restaurants,
@@ -108,13 +126,13 @@ class TwoTowerTrainer:
         model = TwoTowerModel(model_config)
         optimizer = torch.optim.Adam(model.parameters(), lr=self._config.learning_rate)
 
-        users_by_id = {u.user_id: u for u in bundle.users}
-        restaurants_by_id = {r.restaurant_id: r for r in bundle.restaurants}
+        users_by_id = {u.user_id: u for u in users}
+        restaurants_by_id = {r.restaurant_id: r for r in restaurants}
 
         u_idx, u_cuis, u_cont, r_idx, r_cuis, r_cont = self._build_tensors(
-            train_interactions, users_by_id, restaurants_by_id, encoder
+            stage1_train, users_by_id, restaurants_by_id, encoder
         )
-        # Estimate item sampling log-probabilities strictly on the training split (no leakage)
+        # Estimate item sampling log-probabilities strictly on stage1_train (no leakage)
         item_counts = torch.bincount(r_idx, minlength=encoder.num_restaurants).float()
         item_probs = (item_counts / max(float(r_idx.numel()), 1.0)).clamp(min=1e-8)
         item_log_prob_table = torch.log(item_probs)  # (num_restaurants,)
@@ -136,7 +154,7 @@ class TwoTowerTrainer:
             if epoch_num not in target_snapshots:
                 return
             vecs, metrics = self._snapshot_stage1(
-                model, encoder, bundle.restaurants, users_by_id, val_interactions
+                model, encoder, restaurants, users_by_id, test_interactions
             )
             raw_snapshots.append(
                 (epoch_num, train_loss, metrics.recall_at_k, metrics.ndcg_at_k, vecs)
@@ -158,8 +176,13 @@ class TwoTowerTrainer:
                     continue
 
                 optimizer.zero_grad()
+                batch_u_idx = u_idx[batch_ids].clone()
+                if self._config.user_id_dropout > 0.0:
+                    drop_mask = torch.rand(batch_u_idx.size(0)) < self._config.user_id_dropout
+                    batch_u_idx[drop_mask] = UNK_IDX
+
                 user_vecs = model.encode_user(
-                    u_idx[batch_ids], u_cuis[batch_ids], u_cont[batch_ids]
+                    batch_u_idx, u_cuis[batch_ids], u_cont[batch_ids]
                 )  # (B, D)
                 batch_r_idx = r_idx[batch_ids]
                 item_vecs = model.encode_item(
@@ -181,16 +204,25 @@ class TwoTowerTrainer:
             loss_history.append(avg_loss)
             _capture(epoch_idx, avg_loss)
 
-        epoch_snapshots = self._project_snapshots_shared_pca(raw_snapshots, bundle.restaurants)
+        epoch_snapshots = self._project_snapshots_shared_pca(raw_snapshots, restaurants)
 
-        ranker, val_metrics, ranked_val_metrics, pop_metrics, baseline_metrics = self._evaluate(
+        (
+            ranker,
+            val_metrics,
+            ranked_val_metrics,
+            pop_metrics,
+            baseline_metrics,
+            discovery_metrics,
+            cold_start_metrics,
+        ) = self._evaluate(
             model,
             encoder,
-            bundle.restaurants,
+            restaurants,
             users_by_id,
             restaurants_by_id,
-            train_interactions,
-            val_interactions,
+            stage1_train,
+            stage2_train,
+            test_interactions,
         )
 
         return TrainingResult(
@@ -202,6 +234,8 @@ class TwoTowerTrainer:
             ranked_val_metrics=ranked_val_metrics,
             popularity_baseline=pop_metrics,
             random_baseline=baseline_metrics,
+            discovery_val_metrics=discovery_metrics,
+            cold_start_val_metrics=cold_start_metrics,
             epoch_snapshots=epoch_snapshots,
         )
 
@@ -335,10 +369,13 @@ class TwoTowerTrainer:
         restaurants: list[Restaurant],
         users_by_id: dict[str, User],
         restaurants_by_id: dict[str, Restaurant],
-        train_interactions: list[Interaction],
-        val_interactions: list[Interaction],
+        stage1_train: list[Interaction],
+        stage2_train: list[Interaction],
+        test_interactions: list[Interaction],
     ) -> tuple[
         CrossFeatureRanker,
+        RetrievalMetrics,
+        RetrievalMetrics,
         RetrievalMetrics,
         RetrievalMetrics,
         RetrievalMetrics,
@@ -356,14 +393,17 @@ class TwoTowerTrainer:
                 torch.tensor([e.continuous for e in enc_items], dtype=torch.float32),
             )  # (N_items, D)
 
-            def score_user_all_items(inter: Interaction) -> torch.Tensor:
+            def score_user_all_items(
+                inter: Interaction, mask_user_id: bool = False
+            ) -> torch.Tensor:
                 u_enc = encoder.encode_user_context(
                     users_by_id[inter.user_id],
                     hour_of_day=inter.hour_of_day,
                     day_of_week=inter.day_of_week,
                 )
+                uid_val = UNK_IDX if mask_user_id else u_enc.user_idx
                 u_vec = model.encode_user(
-                    torch.tensor([u_enc.user_idx], dtype=torch.long),
+                    torch.tensor([uid_val], dtype=torch.long),
                     torch.tensor([u_enc.cuisine_idx], dtype=torch.long),
                     torch.tensor([u_enc.continuous], dtype=torch.float32),
                 )  # (1, D)
@@ -383,23 +423,31 @@ class TwoTowerTrainer:
                 item_vec = item_vecs[id_to_pos[restaurant_id]]  # (D,)
                 return float(torch.dot(u_vec.squeeze(0), item_vec).item())
 
+        # Train Stage-2 strictly on out-of-fold `stage2_train` using past `stage1_train` stats
         ranker = CrossFeatureRanker().fit(
-            train_interactions=train_interactions,
+            train_interactions=stage2_train,
             users_by_id=users_by_id,
             restaurants_by_id=restaurants_by_id,
             stage1_score_fn=stage1_score_pair,
+            history_interactions=stage1_train,
             seed=self._config.seed,
         )
 
         with torch.no_grad():
 
             def recommend_stage1(inter: Interaction, k: int) -> list[str]:
-                scores = score_user_all_items(inter)
+                scores = score_user_all_items(inter, mask_user_id=False)
+                top_indices = torch.topk(scores, k=min(k, len(catalog_ids))).indices.tolist()
+                return [catalog_ids[i] for i in top_indices]
+
+            def recommend_cold_start(inter: Interaction, k: int) -> list[str]:
+                # Simulate brand-new user (user_idx=UNK_IDX) to measure feature generalization
+                scores = score_user_all_items(inter, mask_user_id=True)
                 top_indices = torch.topk(scores, k=min(k, len(catalog_ids))).indices.tolist()
                 return [catalog_ids[i] for i in top_indices]
 
             def recommend_two_stage(inter: Interaction, k: int) -> list[str]:
-                scores = score_user_all_items(inter)
+                scores = score_user_all_items(inter, mask_user_id=False)
                 candidate_k = min(max(k * 5, 50), len(catalog_ids))
                 top_vals, top_idxs = torch.topk(scores, k=candidate_k)
                 stage1_recs = [
@@ -418,14 +466,28 @@ class TwoTowerTrainer:
                 return [r.restaurant.restaurant_id for r in reranked[:k]]
 
             val_metrics = evaluate_retrieval(
-                recommend_stage1, val_interactions, k=self._config.eval_k
+                recommend_stage1, test_interactions, k=self._config.eval_k
             )
             ranked_val_metrics = evaluate_retrieval(
-                recommend_two_stage, val_interactions, k=self._config.eval_k
+                recommend_two_stage, test_interactions, k=self._config.eval_k
+            )
+            cold_start_metrics = evaluate_retrieval(
+                recommend_cold_start, test_interactions, k=self._config.eval_k
+            )
+
+            # Discovery slice: test interactions for (user, item) pairs NEVER seen before test
+            prior_pairs = {(i.user_id, i.restaurant_id) for i in stage1_train + stage2_train}
+            discovery_interactions = [
+                i for i in test_interactions if (i.user_id, i.restaurant_id) not in prior_pairs
+            ]
+            discovery_metrics = evaluate_retrieval(
+                recommend_two_stage,
+                discovery_interactions or test_interactions,
+                k=self._config.eval_k,
             )
 
         # Popularity baseline: always recommend globally most frequent training items
-        pop_counts = Counter(inter.restaurant_id for inter in train_interactions)
+        pop_counts = Counter(inter.restaurant_id for inter in stage1_train + stage2_train)
         popular_ids = [rid for rid, _cnt in pop_counts.most_common()]
         if len(popular_ids) < len(catalog_ids):
             seen = set(popular_ids)
@@ -434,7 +496,9 @@ class TwoTowerTrainer:
         def recommend_popular(_inter: Interaction, k: int) -> list[str]:
             return popular_ids[: min(k, len(popular_ids))]
 
-        pop_metrics = evaluate_retrieval(recommend_popular, val_interactions, k=self._config.eval_k)
+        pop_metrics = evaluate_retrieval(
+            recommend_popular, test_interactions, k=self._config.eval_k
+        )
 
         rng = random.Random(self._config.seed)
 
@@ -442,6 +506,14 @@ class TwoTowerTrainer:
             return rng.sample(catalog_ids, k=min(k, len(catalog_ids)))
 
         baseline_metrics = evaluate_retrieval(
-            recommend_random, val_interactions, k=self._config.eval_k
+            recommend_random, test_interactions, k=self._config.eval_k
         )
-        return ranker, val_metrics, ranked_val_metrics, pop_metrics, baseline_metrics
+        return (
+            ranker,
+            val_metrics,
+            ranked_val_metrics,
+            pop_metrics,
+            baseline_metrics,
+            discovery_metrics,
+            cold_start_metrics,
+        )

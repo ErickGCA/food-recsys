@@ -60,19 +60,29 @@ class CrossFeatureRanker:
         users_by_id: dict[str, User],
         restaurants_by_id: dict[str, Restaurant],
         stage1_score_fn: Callable[[Interaction, str], float],
+        history_interactions: Sequence[Interaction] | None = None,
         epochs: int = 6,
         negatives_per_pos: int = 3,
         learning_rate: float = 5e-3,
         seed: int = 42,
     ) -> "CrossFeatureRanker":
-        """Train Stage-2 ranker strictly on training interactions (zero leakage)."""
+        """Train Stage-2 ranker on out-of-fold Stage-1 scores (zero stacking leakage).
+
+        When `history_interactions` is provided (from Stage-1 train), historical
+        affinity/popularity counts come strictly from the past relative to
+        `train_interactions` (Stage-2 train), matching online serving exactly.
+        """
         rng = random.Random(seed)
         torch.manual_seed(seed)
 
-        # Build historical affinity tables strictly from training data
+        using_separate_history = history_interactions is not None
+        stats_source = (
+            history_interactions if history_interactions is not None else train_interactions
+        )
+
         ui_counter: Counter[tuple[str, str]] = Counter()
         item_counter: Counter[str] = Counter()
-        for inter in train_interactions:
+        for inter in stats_source:
             ui_counter[(inter.user_id, inter.restaurant_id)] += 1
             item_counter[inter.restaurant_id] += 1
         self._user_item_counts = dict(ui_counter)
@@ -93,8 +103,14 @@ class CrossFeatureRanker:
             user = users_by_id[inter.user_id]
             pos_rest = restaurants_by_id[inter.restaurant_id]
             pos_score = stage1_score_fn(inter, inter.restaurant_id)
-            # Leave-one-out count during training avoids trivial memorization
-            features.append(self._extract_features(user, pos_rest, pos_score, decrement_pos=True))
+            features.append(
+                self._extract_features(
+                    user,
+                    pos_rest,
+                    pos_score,
+                    decrement_pos=not using_separate_history,
+                )
+            )
             labels.append(1.0)
 
             for _ in range(negatives_per_pos):

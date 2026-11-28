@@ -3,10 +3,12 @@
 Run via:
     uv run python -m food_recsys.cli
     uv run python -m food_recsys.cli --seed-infra
-    uv run python -m food_recsys.cli --dataset instacart --data-dir data/raw/instacart --seed-infra
+    uv run python -m food_recsys.cli --dataset instacart --data-dir data/raw/instacart \
+        --max-users 1500 --max-items 1000 --max-interactions 80000 --seeds 42,43,44
 """
 
 import argparse
+import statistics
 from pathlib import Path
 
 import torch
@@ -27,7 +29,7 @@ from food_recsys.infrastructure.ml.inspection_artifacts import (
     save_logq_comparison,
 )
 from food_recsys.infrastructure.ml.query_encoder import PyTorchUserQueryEncoder
-from food_recsys.infrastructure.ml.trainer import TrainingConfig, TwoTowerTrainer
+from food_recsys.infrastructure.ml.trainer import TrainingConfig, TrainingResult, TwoTowerTrainer
 from food_recsys.infrastructure.storage.postgres_models import (
     create_db_engine,
     init_schema,
@@ -40,29 +42,66 @@ from food_recsys.infrastructure.storage.redis_feature_store import RedisFeatureS
 from food_recsys.infrastructure.vector_db.faiss_index import FaissVectorIndex
 
 
-def _build_dataset_source(dataset: str, data_dir: Path | None, seed: int) -> DatasetSource:
+def _build_dataset_source(
+    dataset: str,
+    data_dir: Path | None,
+    seed: int,
+    max_users: int,
+    max_items: int,
+    max_interactions: int,
+) -> DatasetSource:
     if dataset == "instacart":
         raw_dir = data_dir or Path("data/raw/instacart")
         return InstacartDatasetAdapter(
             InstacartConfig(
                 raw_dir=raw_dir,
+                max_users=max_users,
+                max_items=max_items,
+                max_interactions=max_interactions,
                 export_parquet_dir=Path("data/processed/instacart"),
             )
         )
     return MockFoodDataset(MockDatasetConfig(seed=seed))
 
 
+def _fmt_mean_std(values: list[float]) -> str:
+    if len(values) == 1:
+        return f"{values[0]:.4f}"
+    return f"{statistics.mean(values):.4f} +/- {statistics.stdev(values):.4f}"
+
+
 def run_offline_pipeline(
     seed_infra: bool = False,
     dataset: str = "mock",
     data_dir: Path | None = None,
+    max_users: int = 500,
+    max_items: int = 300,
+    max_interactions: int = 20_000,
+    seeds: list[int] | None = None,
 ) -> Path:
     """Train Two-Tower on the chosen DatasetSource, export artifacts, and optionally seed infra."""
     settings = AppSettings()
-    source = _build_dataset_source(dataset=dataset, data_dir=data_dir, seed=settings.random_seed)
+    run_seeds = seeds or [settings.random_seed]
+    source = _build_dataset_source(
+        dataset=dataset,
+        data_dir=data_dir,
+        seed=run_seeds[0],
+        max_users=max_users,
+        max_items=max_items,
+        max_interactions=max_interactions,
+    )
     bundle = source.load()
-    train_cfg = TrainingConfig(seed=settings.random_seed)
-    result = TwoTowerTrainer(train_cfg).train(bundle)
+
+    results: list[TrainingResult] = []
+    for idx, seed in enumerate(run_seeds):
+        train_cfg = TrainingConfig(
+            seed=seed,
+            capture_snapshots=(idx == 0),
+        )
+        results.append(TwoTowerTrainer(train_cfg).train(bundle))
+
+    result = results[0]
+    primary_cfg = TrainingConfig(seed=run_seeds[0])
 
     artifacts_dir = settings.artifacts_dir
     artifacts_dir.mkdir(parents=True, exist_ok=True)
@@ -78,7 +117,7 @@ def run_offline_pipeline(
     result.ranker.save(artifacts_dir / "ranker.pt")
     save_epoch_snapshots(result.epoch_snapshots, artifacts_dir / "training_snapshots.json")
 
-    logq_report = run_logq_ab_comparison(bundle, train_cfg, precomputed_with_logq=result)
+    logq_report = run_logq_ab_comparison(bundle, primary_cfg, precomputed_with_logq=result)
     save_logq_comparison(logq_report, artifacts_dir / "logq_comparison.json")
 
     query_encoder = PyTorchUserQueryEncoder(result.model, result.encoder)
@@ -99,17 +138,33 @@ def run_offline_pipeline(
             feature_store.set_user_features(user)
 
     k = result.val_metrics.k
+
+    def _row(label: str, attr: str, suffix: str = "") -> str:
+        recalls = _fmt_mean_std([getattr(r, attr).recall_at_k for r in results])
+        ndcgs = _fmt_mean_std([getattr(r, attr).ndcg_at_k for r in results])
+        return f"  {label:<22} | Recall@{k}={recalls} | NDCG@{k}={ndcgs}{suffix}"
+
     print(
-        f"Training complete | final_loss={result.loss_history[-1]:.4f}\n"
-        f"  Random Baseline      | Recall@{k}={result.random_baseline.recall_at_k:.4f} "
-        f"| NDCG@{k}={result.random_baseline.ndcg_at_k:.4f}\n"
-        f"  Popularity Baseline  | Recall@{k}={result.popularity_baseline.recall_at_k:.4f} "
-        f"| NDCG@{k}={result.popularity_baseline.ndcg_at_k:.4f}\n"
-        f"  Stage-1 Two-Tower    | Recall@{k}={result.val_metrics.recall_at_k:.4f} "
-        f"| NDCG@{k}={result.val_metrics.ndcg_at_k:.4f}\n"
-        f"  Stage-2 Ranked (MLP) | Recall@{k}={result.ranked_val_metrics.recall_at_k:.4f} "
-        f"| NDCG@{k}={result.ranked_val_metrics.ndcg_at_k:.4f}\n"
-        f"  LogQ A/B Comparison  | WITH Recall@{k}={logq_report.with_logq.recall_at_k:.4f} "
+        f"Training complete | dataset={dataset} | users={len(bundle.users)} "
+        f"| items={len(bundle.restaurants)} | interactions={len(bundle.interactions)} "
+        f"| seeds={run_seeds} | final_loss={result.loss_history[-1]:.4f}\n"
+        + _row("Random Baseline", "random_baseline")
+        + "\n"
+        + _row("Popularity Baseline", "popularity_baseline")
+        + "\n"
+        + _row("Stage-1 Two-Tower", "val_metrics")
+        + "\n"
+        + _row("Stage-2 Ranked (OOF)", "ranked_val_metrics")
+        + "\n"
+        + _row(
+            "Discovery (New Items)",
+            "discovery_val_metrics",
+            f" (n={result.discovery_val_metrics.num_samples})",
+        )
+        + "\n"
+        + _row("Cold-Start (No UserID)", "cold_start_val_metrics")
+        + "\n"
+        + f"  LogQ A/B Comparison    | WITH Recall@{k}={logq_report.with_logq.recall_at_k:.4f} "
         f"(cov={logq_report.with_logq.catalog_coverage:.2%}) vs "
         f"WITHOUT Recall@{k}={logq_report.without_logq.recall_at_k:.4f} "
         f"(cov={logq_report.without_logq.catalog_coverage:.2%})"
@@ -131,14 +186,33 @@ if __name__ == "__main__":
         default=None,
         help="Path to raw CSV directory when using --dataset instacart.",
     )
+    parser.add_argument("--max-users", type=int, default=500, help="Max users for Instacart slice.")
+    parser.add_argument("--max-items", type=int, default=300, help="Max catalog items for slice.")
+    parser.add_argument(
+        "--max-interactions",
+        type=int,
+        default=20_000,
+        help="Max chronological interactions for Instacart slice.",
+    )
+    parser.add_argument(
+        "--seeds",
+        type=str,
+        default="42",
+        help="Comma-separated random seeds for multi-seed evaluation (e.g., 42,43,44).",
+    )
     parser.add_argument(
         "--seed-infra",
         action="store_true",
         help="Also populate PostgreSQL catalog/users and warm Redis Feature Store.",
     )
     args = parser.parse_args()
+    parsed_seeds = [int(s.strip()) for s in str(args.seeds).split(",") if s.strip()]
     run_offline_pipeline(
         seed_infra=bool(args.seed_infra),
         dataset=str(args.dataset),
         data_dir=args.data_dir,
+        max_users=int(args.max_users),
+        max_items=int(args.max_items),
+        max_interactions=int(args.max_interactions),
+        seeds=parsed_seeds,
     )

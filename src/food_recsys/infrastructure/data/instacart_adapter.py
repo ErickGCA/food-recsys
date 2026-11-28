@@ -144,24 +144,22 @@ class InstacartDatasetAdapter:
 
     def _build_restaurants(self, merged: pd.DataFrame) -> list[Restaurant]:
         grouped = (
-            merged.groupby(["product_id", "product_name", "department"], as_index=False)[
-                "reordered"
-            ]
-            .mean()
+            merged[["product_id", "product_name", "department"]]
+            .drop_duplicates(subset=["product_id"])
             .sort_values("product_id")
         )
         restaurants: list[Restaurant] = []
         for row in grouped.itertuples(index=False):
             dept = str(row.department)
-            reorder_rate = float(row.reordered)
-            rating = round(min(5.0, max(1.0, 3.5 + 1.5 * reorder_rate)), 2)
+            # Neutral 4.0 prior here; empirical reorder-based ratings are computed
+            # strictly on the training split inside TwoTowerTrainer to prevent leakage.
             restaurants.append(
                 Restaurant(
                     restaurant_id=f"ic_p_{int(row.product_id)}",
                     name=str(row.product_name),
                     cuisine=dept,
                     price_tier=_DEPARTMENT_PRICE_TIER.get(dept, 2),
-                    rating=rating,
+                    rating=4.0,
                     avg_delivery_min=30,
                     open_hour=0,
                     close_hour=23,
