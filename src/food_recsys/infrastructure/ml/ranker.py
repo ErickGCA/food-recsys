@@ -145,6 +145,16 @@ class CrossFeatureRanker:
         self._mlp.eval()
         return self
 
+    def update_history_stats(self, interactions: Sequence[Interaction]) -> None:
+        """Refresh historical (user, item) and popularity counters without retraining MLP."""
+        ui_counter: Counter[tuple[str, str]] = Counter()
+        item_counter: Counter[str] = Counter()
+        for inter in interactions:
+            ui_counter[(inter.user_id, inter.restaurant_id)] += 1
+            item_counter[inter.restaurant_id] += 1
+        self._user_item_counts = dict(ui_counter)
+        self._item_counts = dict(item_counter)
+
     def rank(
         self,
         user: User,

@@ -152,17 +152,19 @@ def run_offline_pipeline(
         + "\n"
         + _row("Popularity Baseline", "popularity_baseline")
         + "\n"
+        + _row("Personal History", "personal_history_baseline")
+        + "\n"
         + _row("Stage-1 Two-Tower", "val_metrics")
         + "\n"
         + _row("Stage-2 Ranked (OOF)", "ranked_val_metrics")
         + "\n"
         + _row(
-            "Discovery (New Items)",
+            "Discovery (Filtered)",
             "discovery_val_metrics",
             f" (n={result.discovery_val_metrics.num_samples})",
         )
         + "\n"
-        + _row("Cold-Start (No UserID)", "cold_start_val_metrics")
+        + _row("Cold-Start (ZeroHist)", "cold_start_val_metrics")
         + "\n"
         + f"  LogQ A/B Comparison    | WITH Recall@{k}={logq_report.with_logq.recall_at_k:.4f} "
         f"(cov={logq_report.with_logq.catalog_coverage:.2%}) vs "

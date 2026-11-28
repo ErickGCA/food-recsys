@@ -21,11 +21,12 @@ An honest audit of our initial two-stage offline evaluation surfaced five import
 2. **Leak-Free Profile Aggregation (`build_leak_free_profiles`)**:
    - `User.preferred_cuisine`, `User.avg_ticket`, and `Restaurant.rating` are recomputed strictly from `stage1_train`. Unseen entities fall back to neutral priors (`preferred_cuisine="unknown"`, global mean ticket, `rating=4.0`).
    - `InstacartDatasetAdapter` no longer computes `reordered.mean()` over the full dataset.
-3. **User-ID Dropout & Sliced Evaluation**:
-   - `TrainingConfig.user_id_dropout = 0.15` randomly masks `user_idx -> UNK_IDX (0)` during Stage-1 batches, forcing `UserTower` to learn from context (meal-time, cuisine, ticket).
-   - `TrainingResult` reports two additional diagnostic slices alongside overall Recall@K / NDCG@K:
-     - **Discovery (`discovery_val_metrics`)**: test queries for `(user, item)` pairs *never seen* prior to test.
-     - **Cold-Start (`cold_start_val_metrics`)**: test queries with `user_idx` masked to `UNK_IDX (0)`.
+3. **User-ID Dropout, Fair Baselines & Sliced Evaluation**:
+   - `FeatureEncoder.fit()` indexes only users observed in `stage1_train` so unseen users map cleanly to the trained `UNK_IDX (0)` vector rather than untrained random rows.
+   - `TrainingConfig.user_id_dropout = 0.15` randomly masks `user_idx -> UNK_IDX (0)` during Stage-1 batches.
+   - `TrainingResult` reports **Personal History Baseline** (each user's own most-ordered items, backfilled with popularity) alongside Random and Global Popularity.
+   - **Filtered Discovery (`discovery_val_metrics`)**: evaluates unseen `(user, item)` test pairs after excluding already-ordered items from the candidate list before cutting Top-K (with zero silent fallback when empty).
+   - **True Zero-History Cold-Start (`cold_start_val_metrics`)**: masks `user_id`, `preferred_cuisine="unknown"`, and `avg_ticket=global_mean` so only session context `(hour, day)` is used.
 4. **Scalable Multi-Seed CLI**:
    - `food_recsys.cli` exposes `--max-users`, `--max-items`, `--max-interactions`, and `--seeds` (reporting `mean +/- std` across seeds).
 5. **Transparent Documentation of Dataset Limitations**:

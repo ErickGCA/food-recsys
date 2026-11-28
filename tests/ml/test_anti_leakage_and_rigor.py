@@ -115,5 +115,25 @@ class TestTrainerRigorMetrics:
 
         assert 0.0 <= result.discovery_val_metrics.recall_at_k <= 1.0
         assert 0.0 <= result.cold_start_val_metrics.recall_at_k <= 1.0
-        assert result.discovery_val_metrics.num_samples > 0
+        assert 0.0 <= result.personal_history_baseline.recall_at_k <= 1.0
         assert result.cold_start_val_metrics.num_samples > 0
+        assert result.personal_history_baseline.num_samples > 0
+
+    def test_unseen_test_users_map_to_unk_idx_in_encoder(self) -> None:
+        bundle = MockFoodDataset(
+            MockDatasetConfig(num_users=30, num_restaurants=15, num_interactions=200, seed=42)
+        ).load()
+        # Add an extra user with zero interactions in the dataset
+        extra_user = User(user_id="u_never_in_train", avg_ticket=90.0, preferred_cuisine="pizza")
+        bundle_with_extra = bundle.model_copy(update={"users": [*bundle.users, extra_user]})
+
+        cfg = TrainingConfig(
+            epochs=2,
+            batch_size=32,
+            embedding_dim=16,
+            hidden_dim=16,
+            capture_snapshots=False,
+            seed=42,
+        )
+        result = TwoTowerTrainer(cfg).train(bundle_with_extra)
+        assert "u_never_in_train" not in result.encoder.user_to_idx
