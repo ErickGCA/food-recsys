@@ -44,6 +44,7 @@ from food_recsys.infrastructure.storage.postgres_repositories import (
     PostgresUserRepository,
 )
 from food_recsys.infrastructure.storage.redis_feature_store import RedisFeatureStore
+from food_recsys.infrastructure.storage.redis_streams import RedisStreamOrderBroker
 from food_recsys.infrastructure.vector_db.faiss_index import FaissVectorIndex
 
 
@@ -222,6 +223,15 @@ def _get_container() -> _RuntimeContainer:
 
 
 _settings = AppSettings()
+_stream_broker: RedisStreamOrderBroker | None = None
+
+
+def _get_stream_broker() -> RedisStreamOrderBroker:
+    global _stream_broker
+    if _stream_broker is None:
+        _stream_broker = RedisStreamOrderBroker.from_url(_settings.redis_url)
+    return _stream_broker
+
 
 app = create_app(
     service_provider=lambda: _get_container().service,
@@ -229,6 +239,7 @@ app = create_app(
     embeddings_provider=lambda: _get_container().embeddings_2d,
     order_service_provider=lambda: _get_container().order_service,
     user_point_provider=lambda uid, h, d: _get_container().project_user(uid, h, d),
+    event_publisher_provider=_get_stream_broker,
     api_key=_settings.api_key,
     rate_limit_per_minute=_settings.rate_limit_per_minute,
 )

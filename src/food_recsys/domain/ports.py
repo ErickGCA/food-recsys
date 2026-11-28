@@ -107,3 +107,16 @@ class CandidateRanker(Protocol):
         hour_of_day: int,
         day_of_week: int,
     ) -> list[Recommendation]: ...
+
+
+@runtime_checkable
+class OrderEventPublisher(Protocol):
+    """Async event stream publisher port for decoupled order ingestion."""
+
+    def publish_order_event(
+        self,
+        user_id: str,
+        restaurant_id: str,
+        order_value: float,
+        idempotency_key: str,
+    ) -> str: ...

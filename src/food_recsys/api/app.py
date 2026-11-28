@@ -9,6 +9,7 @@ from fastapi.responses import HTMLResponse, JSONResponse
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 
 from food_recsys.api.schemas import (
+    AsyncOrderAcceptedResponse,
     BatchOrderRequest,
     BatchOrderResponse,
     CreateOrderRequest,
@@ -30,6 +31,7 @@ from food_recsys.api.security import (
 )
 from food_recsys.application.order_service import OrderService, RestaurantNotFoundError
 from food_recsys.application.recommend_service import RecommendService
+from food_recsys.domain.ports import OrderEventPublisher
 from food_recsys.infrastructure.observability import (
     ORDERS_INGESTED_TOTAL,
     STAGE_LATENCY_MS,
@@ -46,6 +48,7 @@ def create_app(
     embeddings_provider: Callable[[], list[EmbeddingPointDTO]] | None = None,
     order_service_provider: Callable[[], OrderService] | None = None,
     user_point_provider: Callable[[str, int, int], tuple[float, float]] | None = None,
+    event_publisher_provider: Callable[[], OrderEventPublisher] | None = None,
     api_key: str | None = None,
     rate_limit_per_minute: int = 120,
 ) -> FastAPI:
@@ -281,6 +284,41 @@ def create_app(
             created_count=created_count,
             replay_count=replay_count,
             results=dto_results,
+        )
+
+    @app.post(
+        "/ingest/orders/async",
+        response_model=AsyncOrderAcceptedResponse,
+        status_code=status.HTTP_202_ACCEPTED,
+        tags=["ingestion"],
+        dependencies=[Depends(verify_api_key)],
+    )
+    def ingest_order_async(
+        payload: CreateOrderRequest,
+        idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    ) -> AsyncOrderAcceptedResponse:
+        if not idempotency_key or not idempotency_key.strip():
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Missing required Idempotency-Key header.",
+            )
+        if event_publisher_provider is None:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Async event publisher is not configured.",
+            )
+        publisher = event_publisher_provider()
+        event_id = publisher.publish_order_event(
+            user_id=payload.user_id,
+            restaurant_id=payload.restaurant_id,
+            order_value=payload.order_value,
+            idempotency_key=idempotency_key.strip(),
+        )
+        ORDERS_INGESTED_TOTAL.labels(outcome="queued").inc()
+        return AsyncOrderAcceptedResponse(
+            status="accepted",
+            event_id=event_id,
+            idempotency_key=idempotency_key.strip(),
         )
 
     return app

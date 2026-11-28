@@ -127,3 +127,11 @@ class BatchOrderResponse(BaseModel):
     created_count: int
     replay_count: int
     results: list[CreateOrderResponse]
+
+
+class AsyncOrderAcceptedResponse(BaseModel):
+    """Response for 202 Accepted async order ingestion into Redis Streams."""
+
+    status: str = "accepted"
+    event_id: str
+    idempotency_key: str
