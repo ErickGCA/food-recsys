@@ -1,0 +1,184 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Food RecSys — Two-Tower + FAISS Demo</title>
+  <style>
+    :root {
+      --bg: #0f1117; --card: #181c26; --border: #262c3d;
+      --text: #e6e9f2; --muted: #9aa4bf; --accent: #ea1d2c;
+    }
+    * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
+    body { margin: 0; background: var(--bg); color: var(--text); padding: 24px; }
+    .wrap { max-width: 1120px; margin: 0 auto; }
+    header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px; }
+    h1 { margin: 0; font-size: 1.4rem; }
+    a { color: #7aa2f7; text-decoration: none; font-size: 0.9rem; }
+    .controls {
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+      gap: 14px; background: var(--card); border: 1px solid var(--border);
+      border-radius: 12px; padding: 16px; margin-bottom: 20px;
+    }
+    label { display: block; font-size: 0.78rem; color: var(--muted); margin-bottom: 6px; }
+    select, input[type="range"] { width: 100%; background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 8px; }
+    .grid { display: grid; grid-template-columns: 1.15fr 1fr; gap: 20px; }
+    @media (max-width: 860px) { .grid { grid-template-columns: 1fr; } }
+    .panel { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 16px; }
+    .panel h2 { margin: 0 0 12px; font-size: 1rem; color: var(--muted); }
+    .rec-card {
+      display: flex; justify-content: space-between; align-items: center;
+      padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px;
+      margin-bottom: 8px; background: #12151e;
+    }
+    .badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 0.72rem; font-weight: 600; color: #0f1117; margin-right: 6px; }
+    .meta { font-size: 0.8rem; color: var(--muted); margin-top: 3px; }
+    .score { font-weight: 700; font-size: 0.92rem; color: #9ece6a; }
+    canvas { width: 100%; height: 380px; background: #12151e; border-radius: 10px; border: 1px solid var(--border); display: block; }
+    .legend { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 10px; font-size: 0.78rem; color: var(--muted); }
+    .dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; margin-right: 4px; vertical-align: middle; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <div>
+        <h1>Food RecSys — Two-Tower + FAISS</h1>
+        <div class="meta">Change user or meal time to watch recommendations and FAISS scores adapt live.</div>
+      </div>
+      <a href="/docs" target="_blank">Open Swagger UI (/docs) &rarr;</a>
+    </header>
+
+    <div class="controls">
+      <div>
+        <label for="userSelect">User Profile</label>
+        <select id="userSelect"></select>
+      </div>
+      <div>
+        <label for="hourSlider">Hour of Day: <strong id="hourLabel">20:00 (Dinner)</strong></label>
+        <input id="hourSlider" type="range" min="0" max="23" value="20" />
+      </div>
+      <div>
+        <label for="daySelect">Day of Week</label>
+        <select id="daySelect">
+          <option value="0">Monday</option><option value="1">Tuesday</option>
+          <option value="2">Wednesday</option><option value="3">Thursday</option>
+          <option value="4" selected>Friday</option><option value="5">Saturday</option>
+          <option value="6">Sunday</option>
+        </select>
+      </div>
+    </div>
+
+    <div class="grid">
+      <div class="panel">
+        <h2>Top-8 Recommended Restaurants</h2>
+        <div id="recList">Loading...</div>
+      </div>
+      <div class="panel">
+        <h2>Learned Restaurant Embeddings (2D PCA)</h2>
+        <canvas id="embCanvas" width="480" height="380"></canvas>
+        <div class="legend" id="legend"></div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const COLORS = {
+      pizza: "#f7768e", burger: "#ff9e64", japanese: "#7aa2f7",
+      brazilian: "#9ece6a", healthy: "#73daca", bakery: "#e0af68"
+    };
+    let allPoints = [];
+    let highlightedIds = new Set();
+
+    function mealLabel(h) {
+      if (h >= 6 && h <= 10) return "Breakfast";
+      if (h >= 11 && h <= 15) return "Lunch";
+      if (h >= 16 && h <= 22) return "Dinner";
+      return "Late Night";
+    }
+
+    function drawEmbeddings() {
+      const canvas = document.getElementById("embCanvas");
+      const ctx = canvas.getContext("2d");
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      if (!allPoints.length) return;
+
+      const xs = allPoints.map(p => p.x), ys = allPoints.map(p => p.y);
+      const minX = Math.min(...xs), maxX = Math.max(...xs);
+      const minY = Math.min(...ys), maxY = Math.max(...ys);
+      const pad = 28;
+      const sx = x => pad + ((x - minX) / (maxX - minX || 1)) * (canvas.width - 2 * pad);
+      const sy = y => pad + ((y - minY) / (maxY - minY || 1)) * (canvas.height - 2 * pad);
+
+      for (const p of allPoints) {
+        const isHit = highlightedIds.has(p.restaurant_id);
+        ctx.beginPath();
+        ctx.arc(sx(p.x), sy(p.y), isHit ? 7 : 4, 0, Math.PI * 2);
+        ctx.fillStyle = COLORS[p.cuisine] || "#c0caf5";
+        ctx.globalAlpha = isHit ? 1.0 : 0.45;
+        ctx.fill();
+        if (isHit) {
+          ctx.lineWidth = 2;
+          ctx.strokeStyle = "#ffffff";
+          ctx.stroke();
+        }
+      }
+      ctx.globalAlpha = 1.0;
+    }
+
+    async function refreshRecs() {
+      const userId = document.getElementById("userSelect").value;
+      const hour = Number(document.getElementById("hourSlider").value);
+      const day = Number(document.getElementById("daySelect").value);
+      document.getElementById("hourLabel").textContent = `${String(hour).padStart(2, "0")}:00 (${mealLabel(hour)})`;
+
+      const res = await fetch("/recommend", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ user_id: userId, hour_of_day: hour, day_of_week: day, top_k: 8 })
+      });
+      const data = await res.json();
+      highlightedIds = new Set(data.recommendations.map(r => r.restaurant.restaurant_id));
+      drawEmbeddings();
+
+      const list = document.getElementById("recList");
+      list.innerHTML = data.recommendations.map((item, idx) => {
+        const r = item.restaurant;
+        const color = COLORS[r.cuisine] || "#c0caf5";
+        return `
+          <div class="rec-card">
+            <div>
+              <div><strong>#${idx + 1} ${r.name}</strong></div>
+              <div class="meta">
+                <span class="badge" style="background:${color}">${r.cuisine}</span>
+                ${"$".repeat(r.price_tier)} &middot; &#9733; ${r.rating} &middot; ${r.avg_delivery_min} min
+              </div>
+            </div>
+            <div class="score">${item.score.toFixed(3)}</div>
+          </div>`;
+      }).join("");
+    }
+
+    async function init() {
+      const [usersRes, embRes] = await Promise.all([fetch("/users"), fetch("/embeddings")]);
+      const users = await usersRes.json();
+      allPoints = await embRes.json();
+
+      const sel = document.getElementById("userSelect");
+      sel.innerHTML = users.map(u =>
+        `<option value="${u.user_id}">${u.user_id} (${u.preferred_cuisine}, avg R$${u.avg_ticket.toFixed(0)})</option>`
+      ).join("") + `<option value="u_cold_start">u_cold_start (New User / Cold Start)</option>`;
+
+      document.getElementById("legend").innerHTML = Object.entries(COLORS).map(([c, col]) =>
+        `<span><span class="dot" style="background:${col}"></span>${c}</span>`
+      ).join("") + `<span><span class="dot" style="background:#fff"></span>Top-8 Selected</span>`;
+
+      sel.addEventListener("change", refreshRecs);
+      document.getElementById("hourSlider").addEventListener("input", refreshRecs);
+      document.getElementById("daySelect").addEventListener("change", refreshRecs);
+      await refreshRecs();
+    }
+    init();
+  </script>
+</body>
+</html>

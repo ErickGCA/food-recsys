@@ -43,3 +43,21 @@ class RecommendResponse(BaseModel):
     hour_of_day: int
     day_of_week: int
     recommendations: list[RecommendationItemDTO]
+
+
+class UserSummaryDTO(BaseModel):
+    """Lightweight user profile for demo selection."""
+
+    user_id: str
+    avg_ticket: float
+    preferred_cuisine: str
+
+
+class EmbeddingPointDTO(BaseModel):
+    """2D PCA projection of a restaurant embedding for visualization."""
+
+    restaurant_id: str
+    name: str
+    cuisine: str
+    x: float
+    y: float

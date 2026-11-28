@@ -65,11 +65,16 @@ def _build_test_client() -> TestClient:
 
 
 class TestFastApiEndpoints:
-    def test_health_endpoint_returns_ok(self) -> None:
+    def test_health_and_demo_ui_endpoints(self) -> None:
         client = _build_test_client()
-        response = client.get("/health")
-        assert response.status_code == 200
-        assert response.json() == {"status": "ok"}
+        assert client.get("/health").status_code == 200
+        assert client.get("/health").json() == {"status": "ok"}
+
+        ui_resp = client.get("/")
+        assert ui_resp.status_code == 200
+        assert "Food RecSys" in ui_resp.text
+        assert client.get("/users").status_code == 200
+        assert client.get("/embeddings").status_code == 200
 
     def test_recommend_returns_ranked_restaurants_and_handles_cold_start(self) -> None:
         client = _build_test_client()

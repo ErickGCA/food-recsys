@@ -1,20 +1,30 @@
 """FastAPI application factory and thin HTTP route definitions."""
 
 from collections.abc import Callable
+from pathlib import Path
 
 from fastapi import Depends, FastAPI
+from fastapi.responses import HTMLResponse
 
 from food_recsys.api.schemas import (
+    EmbeddingPointDTO,
     HealthResponse,
     RecommendationItemDTO,
     RecommendRequest,
     RecommendResponse,
     RestaurantDTO,
+    UserSummaryDTO,
 )
 from food_recsys.application.recommend_service import RecommendService
 
+_STATIC_INDEX = Path(__file__).parent / "static" / "index.html"
 
-def create_app(service_provider: Callable[[], RecommendService]) -> FastAPI:
+
+def create_app(
+    service_provider: Callable[[], RecommendService],
+    users_provider: Callable[[], list[UserSummaryDTO]] | None = None,
+    embeddings_provider: Callable[[], list[EmbeddingPointDTO]] | None = None,
+) -> FastAPI:
     """Build a FastAPI application with injected RecommendService dependency."""
     app = FastAPI(
         title="Food RecSys API",
@@ -25,9 +35,25 @@ def create_app(service_provider: Callable[[], RecommendService]) -> FastAPI:
     def get_recommend_service() -> RecommendService:
         return service_provider()
 
+    @app.get("/", response_class=HTMLResponse, include_in_schema=False)
+    def demo_ui() -> HTMLResponse:
+        return HTMLResponse(content=_STATIC_INDEX.read_text(encoding="utf-8"))
+
     @app.get("/health", response_model=HealthResponse, tags=["system"])
     def health() -> HealthResponse:
         return HealthResponse(status="ok")
+
+    @app.get("/users", response_model=list[UserSummaryDTO], tags=["demo"])
+    def list_sample_users() -> list[UserSummaryDTO]:
+        if users_provider is None:
+            return []
+        return users_provider()
+
+    @app.get("/embeddings", response_model=list[EmbeddingPointDTO], tags=["demo"])
+    def list_embeddings_2d() -> list[EmbeddingPointDTO]:
+        if embeddings_provider is None:
+            return []
+        return embeddings_provider()
 
     @app.post("/recommend", response_model=RecommendResponse, tags=["recommendations"])
     def recommend(
