@@ -68,8 +68,6 @@ def _build_test_client() -> TestClient:
     )
     order_service = OrderService(
         order_repo=order_repo,
-        user_repo=user_repo,
-        restaurant_repo=rest_repo,
         feature_store=feature_store,
     )
     return TestClient(
@@ -128,9 +126,17 @@ class TestFastApiEndpoints:
     def test_create_order_updates_user_profile_and_rejects_unknown_restaurant(self) -> None:
         client = _build_test_client()
 
+        # Missing Idempotency-Key -> 400
+        no_key = client.post(
+            "/orders",
+            json={"user_id": "u_new_buyer", "restaurant_id": "r_0000", "order_value": 50},
+        )
+        assert no_key.status_code == 400
+
         # Unknown restaurant -> 404
         missing = client.post(
             "/orders",
+            headers={"Idempotency-Key": "idem-missing-1"},
             json={"user_id": "u_new_buyer", "restaurant_id": "r_does_not_exist", "order_value": 50},
         )
         assert missing.status_code == 404
@@ -138,6 +144,7 @@ class TestFastApiEndpoints:
         # Valid order -> 201 and creates/refreshes user profile live
         created = client.post(
             "/orders",
+            headers={"Idempotency-Key": "idem-valid-1"},
             json={"user_id": "u_new_buyer", "restaurant_id": "r_0000", "order_value": 80.0},
         )
         assert created.status_code == 201
@@ -145,6 +152,7 @@ class TestFastApiEndpoints:
         assert body["order"]["user_id"] == "u_new_buyer"
         assert body["order"]["restaurant_id"] == "r_0000"
         assert body["updated_user"]["avg_ticket"] == 80.0
+        assert body["idempotent_replay"] is False
 
         # Subsequent recommend works seamlessly with refreshed Redis profile
         rec_resp = client.post(

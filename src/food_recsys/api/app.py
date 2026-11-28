@@ -1,12 +1,16 @@
-"""FastAPI application factory and thin HTTP route definitions."""
+"""FastAPI application factory with observability, security, and hardened ingestion."""
 
+import hmac
 from collections.abc import Callable
 from pathlib import Path
 
-from fastapi import Depends, FastAPI, HTTPException, status
-from fastapi.responses import HTMLResponse
+from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response, status
+from fastapi.responses import HTMLResponse, JSONResponse
+from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 
 from food_recsys.api.schemas import (
+    BatchOrderRequest,
+    BatchOrderResponse,
     CreateOrderRequest,
     CreateOrderResponse,
     EmbeddingPointDTO,
@@ -19,8 +23,19 @@ from food_recsys.api.schemas import (
     StageTimingsDTO,
     UserSummaryDTO,
 )
+from food_recsys.api.security import (
+    InMemoryRateLimiter,
+    RateLimitMiddleware,
+    RequestContextMiddleware,
+)
 from food_recsys.application.order_service import OrderService, RestaurantNotFoundError
 from food_recsys.application.recommend_service import RecommendService
+from food_recsys.infrastructure.observability import (
+    ORDERS_INGESTED_TOTAL,
+    STAGE_LATENCY_MS,
+    configure_structured_logging,
+    request_id_ctx,
+)
 
 _STATIC_INDEX = Path(__file__).parent / "static" / "index.html"
 
@@ -31,16 +46,47 @@ def create_app(
     embeddings_provider: Callable[[], list[EmbeddingPointDTO]] | None = None,
     order_service_provider: Callable[[], OrderService] | None = None,
     user_point_provider: Callable[[str, int, int], tuple[float, float]] | None = None,
+    api_key: str | None = None,
+    rate_limit_per_minute: int = 120,
 ) -> FastAPI:
-    """Build a FastAPI application with injected RecommendService dependency."""
+    """Build a hardened FastAPI application with DI, security, and observability."""
+    configure_structured_logging()
     app = FastAPI(
         title="Food RecSys API",
-        version="0.1.0",
-        description="Two-Tower + FAISS food delivery recommendation API.",
+        version="0.2.0",
+        description="Two-Tower + FAISS + Stage-2 Ranking food delivery recommendation API.",
     )
+
+    app.add_middleware(
+        RateLimitMiddleware,
+        limiter=InMemoryRateLimiter(max_requests=rate_limit_per_minute, window_seconds=60),
+    )
+    app.add_middleware(RequestContextMiddleware)
+
+    @app.exception_handler(Exception)
+    async def unhandled_exception_handler(_request: Request, _exc: Exception) -> JSONResponse:
+        return JSONResponse(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            content={
+                "error_code": "internal_server_error",
+                "message": "An unexpected internal error occurred.",
+                "request_id": request_id_ctx.get(),
+            },
+        )
 
     def get_recommend_service() -> RecommendService:
         return service_provider()
+
+    def verify_api_key(
+        x_api_key: str | None = Header(default=None, alias="X-API-Key"),
+    ) -> None:
+        if not api_key:
+            return
+        if x_api_key is None or not hmac.compare_digest(x_api_key, api_key):
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Invalid or missing X-API-Key header.",
+            )
 
     @app.get("/", response_class=HTMLResponse, include_in_schema=False)
     def demo_ui() -> HTMLResponse:
@@ -49,6 +95,10 @@ def create_app(
     @app.get("/health", response_model=HealthResponse, tags=["system"])
     def health() -> HealthResponse:
         return HealthResponse(status="ok")
+
+    @app.get("/metrics", tags=["system"], include_in_schema=True)
+    def metrics() -> Response:
+        return Response(content=generate_latest(), media_type=CONTENT_TYPE_LATEST)
 
     @app.get("/users", response_model=list[UserSummaryDTO], tags=["demo"])
     def list_sample_users() -> list[UserSummaryDTO]:
@@ -73,6 +123,12 @@ def create_app(
             day_of_week=payload.day_of_week,
             top_k=payload.top_k,
         )
+        STAGE_LATENCY_MS.labels(stage="redis").observe(timings.user_lookup_ms)
+        STAGE_LATENCY_MS.labels(stage="user_tower").observe(timings.user_tower_ms)
+        STAGE_LATENCY_MS.labels(stage="faiss").observe(timings.faiss_search_ms)
+        STAGE_LATENCY_MS.labels(stage="postgres").observe(timings.enrichment_ms)
+        STAGE_LATENCY_MS.labels(stage="ranker").observe(timings.ranking_ms)
+
         items = [
             RecommendationItemDTO(
                 restaurant=RestaurantDTO(
@@ -115,39 +171,116 @@ def create_app(
         response_model=CreateOrderResponse,
         status_code=status.HTTP_201_CREATED,
         tags=["orders"],
+        dependencies=[Depends(verify_api_key)],
     )
-    def create_order(payload: CreateOrderRequest) -> CreateOrderResponse:
+    def create_order(
+        payload: CreateOrderRequest,
+        response: Response,
+        idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    ) -> CreateOrderResponse:
+        if not idempotency_key or not idempotency_key.strip():
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Missing required Idempotency-Key header.",
+            )
+        if order_service_provider is None:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="OrderService is not configured.",
+            )
+
+        order_service = order_service_provider()
+        try:
+            result = order_service.record_order(
+                user_id=payload.user_id,
+                restaurant_id=payload.restaurant_id,
+                order_value=payload.order_value,
+                idempotency_key=idempotency_key.strip(),
+            )
+        except RestaurantNotFoundError as exc:
+            ORDERS_INGESTED_TOTAL.labels(outcome="not_found").inc()
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=str(exc),
+            ) from exc
+
+        if result.is_replay:
+            response.status_code = status.HTTP_200_OK
+            response.headers["Idempotent-Replay"] = "true"
+            ORDERS_INGESTED_TOTAL.labels(outcome="replay").inc()
+        else:
+            ORDERS_INGESTED_TOTAL.labels(outcome="created").inc()
+
+        return CreateOrderResponse(
+            order=OrderDTO(
+                order_id=result.order.order_id,
+                user_id=result.order.user_id,
+                restaurant_id=result.order.restaurant_id,
+                order_value=result.order.order_value,
+                created_at=result.order.created_at,
+            ),
+            updated_user=UserSummaryDTO(
+                user_id=result.updated_user.user_id,
+                avg_ticket=result.updated_user.avg_ticket,
+                preferred_cuisine=result.updated_user.preferred_cuisine,
+            ),
+            idempotent_replay=result.is_replay,
+        )
+
+    @app.post(
+        "/ingest/orders",
+        response_model=BatchOrderResponse,
+        status_code=status.HTTP_200_OK,
+        tags=["ingestion"],
+        dependencies=[Depends(verify_api_key)],
+    )
+    def ingest_orders_batch(payload: BatchOrderRequest) -> BatchOrderResponse:
         if order_service_provider is None:
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail="OrderService is not configured.",
             )
         order_service = order_service_provider()
+        batch_tuples = [
+            (item.user_id, item.restaurant_id, item.order_value, item.idempotency_key)
+            for item in payload.orders
+        ]
         try:
-            order, updated_user = order_service.record_order(
-                user_id=payload.user_id,
-                restaurant_id=payload.restaurant_id,
-                order_value=payload.order_value,
-            )
+            results = order_service.record_orders_batch(batch_tuples)
         except RestaurantNotFoundError as exc:
+            ORDERS_INGESTED_TOTAL.labels(outcome="not_found").inc()
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=str(exc),
             ) from exc
 
-        return CreateOrderResponse(
-            order=OrderDTO(
-                order_id=order.order_id,
-                user_id=order.user_id,
-                restaurant_id=order.restaurant_id,
-                order_value=order.order_value,
-                created_at=order.created_at,
-            ),
-            updated_user=UserSummaryDTO(
-                user_id=updated_user.user_id,
-                avg_ticket=updated_user.avg_ticket,
-                preferred_cuisine=updated_user.preferred_cuisine,
-            ),
+        created_count = sum(1 for r in results if not r.is_replay)
+        replay_count = sum(1 for r in results if r.is_replay)
+        ORDERS_INGESTED_TOTAL.labels(outcome="created").inc(created_count)
+        ORDERS_INGESTED_TOTAL.labels(outcome="replay").inc(replay_count)
+
+        dto_results = [
+            CreateOrderResponse(
+                order=OrderDTO(
+                    order_id=r.order.order_id,
+                    user_id=r.order.user_id,
+                    restaurant_id=r.order.restaurant_id,
+                    order_value=r.order.order_value,
+                    created_at=r.order.created_at,
+                ),
+                updated_user=UserSummaryDTO(
+                    user_id=r.updated_user.user_id,
+                    avg_ticket=r.updated_user.avg_ticket,
+                    preferred_cuisine=r.updated_user.preferred_cuisine,
+                ),
+                idempotent_replay=r.is_replay,
+            )
+            for r in results
+        ]
+        return BatchOrderResponse(
+            created_count=created_count,
+            replay_count=replay_count,
+            results=dto_results,
         )
 
     return app

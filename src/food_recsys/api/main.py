@@ -188,8 +188,6 @@ def _bootstrap_runtime() -> _RuntimeContainer:
     )
     order_service = OrderService(
         order_repo=order_repo,
-        user_repo=user_repo,
-        restaurant_repo=rest_repo,
         feature_store=feature_store,
     )
     sample_users = [
@@ -223,10 +221,14 @@ def _get_container() -> _RuntimeContainer:
     return _container
 
 
+_settings = AppSettings()
+
 app = create_app(
     service_provider=lambda: _get_container().service,
     users_provider=lambda: _get_container().sample_users,
     embeddings_provider=lambda: _get_container().embeddings_2d,
     order_service_provider=lambda: _get_container().order_service,
     user_point_provider=lambda uid, h, d: _get_container().project_user(uid, h, d),
+    api_key=_settings.api_key,
+    rate_limit_per_minute=_settings.rate_limit_per_minute,
 )

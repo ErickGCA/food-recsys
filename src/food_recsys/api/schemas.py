@@ -103,3 +103,27 @@ class CreateOrderResponse(BaseModel):
 
     order: OrderDTO
     updated_user: UserSummaryDTO
+    idempotent_replay: bool = False
+
+
+class BatchOrderItem(BaseModel):
+    """Single item inside a batch ingestion request."""
+
+    user_id: str = Field(min_length=1)
+    restaurant_id: str = Field(min_length=1)
+    order_value: float = Field(gt=0.0)
+    idempotency_key: str = Field(min_length=1, max_length=128)
+
+
+class BatchOrderRequest(BaseModel):
+    """Bounded batch payload for POST /ingest/orders (max 500 items)."""
+
+    orders: list[BatchOrderItem] = Field(min_length=1, max_length=500)
+
+
+class BatchOrderResponse(BaseModel):
+    """Summary of a batch ingestion call."""
+
+    created_count: int
+    replay_count: int
+    results: list[CreateOrderResponse]

@@ -213,9 +213,14 @@
     async function placeOrder(restaurantId, name, priceTier) {
       const userId = document.getElementById("userSelect").value;
       const orderValue = [25, 45, 75, 115][Math.max(0, Math.min(3, priceTier - 1))];
+      const idemKey = `ui-${userId}-${restaurantId}-${Date.now()}`;
       const res = await fetch("/orders", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          "Idempotency-Key": idemKey,
+          "X-API-Key": "dev-recsys-key"
+        },
         body: JSON.stringify({ user_id: userId, restaurant_id: restaurantId, order_value: orderValue })
       });
       if (!res.ok) { showToast("Order failed (" + res.status + ")"); return; }
