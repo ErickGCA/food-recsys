@@ -135,3 +135,27 @@ class AsyncOrderAcceptedResponse(BaseModel):
     status: str = "accepted"
     event_id: str
     idempotency_key: str
+
+
+class RankedItemInspectionDTO(BaseModel):
+    """Stage-2 ranked item annotated with Stage-1 rank delta and cross-features."""
+
+    restaurant: RestaurantDTO
+    stage1_rank: int | None
+    stage2_rank: int
+    rank_delta: int | None
+    stage1_score: float | None
+    stage2_score: float
+    features: dict[str, float]
+
+
+class FunnelInspectResponse(BaseModel):
+    """Full Funnel X-Ray response for POST /inspect/funnel."""
+
+    user: UserSummaryDTO
+    hour_of_day: int
+    day_of_week: int
+    filtered_out_count: int
+    stage1_candidates: list[RecommendationItemDTO]
+    stage2_ranked: list[RankedItemInspectionDTO]
+    timings_ms: StageTimingsDTO

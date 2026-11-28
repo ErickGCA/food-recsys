@@ -19,7 +19,7 @@ from food_recsys.api.app import create_app
 from food_recsys.api.schemas import EmbeddingPointDTO, UserSummaryDTO
 from food_recsys.application.order_service import OrderService
 from food_recsys.application.recommend_service import RecommendService
-from food_recsys.domain.entities import Restaurant
+from food_recsys.domain.entities import Restaurant, User
 from food_recsys.infrastructure.config import AppSettings
 from food_recsys.infrastructure.data.instacart_adapter import (
     InstacartConfig,
@@ -106,6 +106,7 @@ class _RuntimeContainer:
     service: RecommendService
     order_service: OrderService
     query_encoder: PyTorchUserQueryEncoder
+    ranker: CrossFeatureRanker | None
     user_repo: PostgresUserRepository
     feature_store: RedisFeatureStore
     pca: _PcaProjector | None
@@ -204,6 +205,7 @@ def _bootstrap_runtime() -> _RuntimeContainer:
         service=service,
         order_service=order_service,
         query_encoder=query_encoder,
+        ranker=ranker,
         user_repo=user_repo,
         feature_store=feature_store,
         pca=pca,
@@ -233,6 +235,13 @@ def _get_stream_broker() -> RedisStreamOrderBroker:
     return _stream_broker
 
 
+def _explain_candidate(user: User, restaurant: Restaurant, score: float) -> dict[str, float]:
+    ranker = _get_container().ranker
+    if ranker is None:
+        return {}
+    return ranker.explain_candidate(user, restaurant, score)
+
+
 app = create_app(
     service_provider=lambda: _get_container().service,
     users_provider=lambda: _get_container().sample_users,
@@ -240,6 +249,7 @@ app = create_app(
     order_service_provider=lambda: _get_container().order_service,
     user_point_provider=lambda uid, h, d: _get_container().project_user(uid, h, d),
     event_publisher_provider=_get_stream_broker,
+    feature_explainer=_explain_candidate,
     api_key=_settings.api_key,
     rate_limit_per_minute=_settings.rate_limit_per_minute,
 )

@@ -15,8 +15,10 @@ from food_recsys.api.schemas import (
     CreateOrderRequest,
     CreateOrderResponse,
     EmbeddingPointDTO,
+    FunnelInspectResponse,
     HealthResponse,
     OrderDTO,
+    RankedItemInspectionDTO,
     RecommendationItemDTO,
     RecommendRequest,
     RecommendResponse,
@@ -31,6 +33,7 @@ from food_recsys.api.security import (
 )
 from food_recsys.application.order_service import OrderService, RestaurantNotFoundError
 from food_recsys.application.recommend_service import RecommendService
+from food_recsys.domain.entities import Restaurant, User
 from food_recsys.domain.ports import OrderEventPublisher
 from food_recsys.infrastructure.observability import (
     ORDERS_INGESTED_TOTAL,
@@ -49,6 +52,7 @@ def create_app(
     order_service_provider: Callable[[], OrderService] | None = None,
     user_point_provider: Callable[[str, int, int], tuple[float, float]] | None = None,
     event_publisher_provider: Callable[[], OrderEventPublisher] | None = None,
+    feature_explainer: Callable[[User, Restaurant, float], dict[str, float]] | None = None,
     api_key: str | None = None,
     rate_limit_per_minute: int = 120,
 ) -> FastAPI:
@@ -319,6 +323,93 @@ def create_app(
             status="accepted",
             event_id=event_id,
             idempotency_key=idempotency_key.strip(),
+        )
+
+    @app.post("/inspect/funnel", response_model=FunnelInspectResponse, tags=["inspection"])
+    def inspect_funnel(
+        payload: RecommendRequest,
+        service: RecommendService = Depends(get_recommend_service),
+    ) -> FunnelInspectResponse:
+        snapshot = service.inspect_funnel(
+            user_id=payload.user_id,
+            hour_of_day=payload.hour_of_day,
+            day_of_week=payload.day_of_week,
+            top_k=payload.top_k,
+        )
+        stage1_rank_by_id = {
+            rec.restaurant.restaurant_id: (rank, rec.score)
+            for rank, rec in enumerate(snapshot.stage1_candidates, start=1)
+        }
+
+        stage1_dtos = [
+            RecommendationItemDTO(
+                restaurant=RestaurantDTO(
+                    restaurant_id=rec.restaurant.restaurant_id,
+                    name=rec.restaurant.name,
+                    cuisine=rec.restaurant.cuisine,
+                    price_tier=rec.restaurant.price_tier,
+                    rating=rec.restaurant.rating,
+                    avg_delivery_min=rec.restaurant.avg_delivery_min,
+                    open_hour=rec.restaurant.open_hour,
+                    close_hour=rec.restaurant.close_hour,
+                ),
+                score=round(rec.score, 6),
+            )
+            for rec in snapshot.stage1_candidates
+        ]
+
+        stage2_dtos: list[RankedItemInspectionDTO] = []
+        for s2_rank, rec in enumerate(snapshot.stage2_ranked, start=1):
+            s1_info = stage1_rank_by_id.get(rec.restaurant.restaurant_id)
+            s1_rank = s1_info[0] if s1_info is not None else None
+            s1_score = round(s1_info[1], 6) if s1_info is not None else None
+            rank_delta = (s1_rank - s2_rank) if s1_rank is not None else None
+            features = (
+                feature_explainer(snapshot.user, rec.restaurant, s1_score or 0.0)
+                if feature_explainer is not None
+                else {}
+            )
+            stage2_dtos.append(
+                RankedItemInspectionDTO(
+                    restaurant=RestaurantDTO(
+                        restaurant_id=rec.restaurant.restaurant_id,
+                        name=rec.restaurant.name,
+                        cuisine=rec.restaurant.cuisine,
+                        price_tier=rec.restaurant.price_tier,
+                        rating=rec.restaurant.rating,
+                        avg_delivery_min=rec.restaurant.avg_delivery_min,
+                        open_hour=rec.restaurant.open_hour,
+                        close_hour=rec.restaurant.close_hour,
+                    ),
+                    stage1_rank=s1_rank,
+                    stage2_rank=s2_rank,
+                    rank_delta=rank_delta,
+                    stage1_score=s1_score,
+                    stage2_score=round(rec.score, 6),
+                    features=features,
+                )
+            )
+
+        t = snapshot.timings_ms
+        return FunnelInspectResponse(
+            user=UserSummaryDTO(
+                user_id=snapshot.user.user_id,
+                avg_ticket=snapshot.user.avg_ticket,
+                preferred_cuisine=snapshot.user.preferred_cuisine,
+            ),
+            hour_of_day=payload.hour_of_day,
+            day_of_week=payload.day_of_week,
+            filtered_out_count=snapshot.filtered_out_count,
+            stage1_candidates=stage1_dtos,
+            stage2_ranked=stage2_dtos,
+            timings_ms=StageTimingsDTO(
+                user_lookup_ms=t.user_lookup_ms,
+                user_tower_ms=t.user_tower_ms,
+                faiss_search_ms=t.faiss_search_ms,
+                enrichment_ms=t.enrichment_ms,
+                ranking_ms=t.ranking_ms,
+                total_ms=t.total_ms,
+            ),
         )
 
     return app

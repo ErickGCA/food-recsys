@@ -74,6 +74,7 @@ def _build_test_client() -> TestClient:
         create_app(
             service_provider=lambda: service,
             order_service_provider=lambda: order_service,
+            feature_explainer=trained.ranker.explain_candidate,
         )
     )
 
@@ -160,3 +161,19 @@ class TestFastApiEndpoints:
             json={"user_id": "u_new_buyer", "hour_of_day": 20, "day_of_week": 4, "top_k": 3},
         )
         assert rec_resp.status_code == 200
+
+    def test_inspect_funnel_returns_stage1_stage2_deltas_and_features(self) -> None:
+        client = _build_test_client()
+        resp = client.post(
+            "/inspect/funnel",
+            json={"user_id": "u_0001", "hour_of_day": 20, "day_of_week": 4, "top_k": 5},
+        )
+        assert resp.status_code == 200
+        body = resp.json()
+        assert len(body["stage1_candidates"]) == 5
+        assert len(body["stage2_ranked"]) == 5
+        first = body["stage2_ranked"][0]
+        assert first["stage2_rank"] == 1
+        assert "retrieval_score" in first["features"]
+        assert "user_item_affinity" in first["features"]
+        assert body["timings_ms"]["total_ms"] >= 0.0

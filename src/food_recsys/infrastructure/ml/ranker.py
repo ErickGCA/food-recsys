@@ -157,6 +157,23 @@ class CrossFeatureRanker:
         reranked.sort(key=lambda item: item.score, reverse=True)
         return reranked
 
+    def explain_candidate(
+        self,
+        user: User,
+        restaurant: Restaurant,
+        retrieval_score: float,
+    ) -> dict[str, float]:
+        """Return named cross-feature values explaining a candidate's Stage-2 input."""
+        vals = self._extract_features(user, restaurant, retrieval_score, decrement_pos=False)
+        return {
+            "retrieval_score": round(vals[0], 4),
+            "cuisine_match": round(vals[1], 4),
+            "price_gap": round(vals[2], 4),
+            "rating_norm": round(vals[3], 4),
+            "user_item_affinity": round(vals[4], 4),
+            "item_popularity": round(vals[5], 4),
+        }
+
     def save(self, path: Path) -> None:
         """Persist MLP weights and cross-feature statistics."""
         path.parent.mkdir(parents=True, exist_ok=True)
