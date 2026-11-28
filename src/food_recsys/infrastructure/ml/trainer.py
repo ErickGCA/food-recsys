@@ -1,14 +1,22 @@
 """Offline training loop for the Two-Tower neural network."""
 
 import random
+from collections import Counter
 from dataclasses import dataclass
 
 import numpy as np
 import torch
 
-from food_recsys.domain.entities import DatasetBundle, Interaction, Restaurant, User
+from food_recsys.domain.entities import (
+    DatasetBundle,
+    Interaction,
+    Recommendation,
+    Restaurant,
+    User,
+)
 from food_recsys.infrastructure.ml.metrics import RetrievalMetrics, evaluate_retrieval
 from food_recsys.infrastructure.ml.preprocessing import FeatureEncoder, temporal_train_val_split
+from food_recsys.infrastructure.ml.ranker import CrossFeatureRanker
 from food_recsys.infrastructure.ml.two_tower import TwoTowerConfig, TwoTowerModel
 
 
@@ -37,12 +45,15 @@ class TrainingConfig:
 
 @dataclass(frozen=True)
 class TrainingResult:
-    """Outputs produced by a completed Two-Tower training run."""
+    """Outputs produced by a completed Two-Stage (Retrieval + Ranking) training run."""
 
     model: TwoTowerModel
+    ranker: CrossFeatureRanker
     encoder: FeatureEncoder
     loss_history: list[float]
     val_metrics: RetrievalMetrics
+    ranked_val_metrics: RetrievalMetrics
+    popularity_baseline: RetrievalMetrics
     random_baseline: RetrievalMetrics
 
 
@@ -118,15 +129,24 @@ class TwoTowerTrainer:
 
             loss_history.append(epoch_loss / max(num_batches, 1))
 
-        val_metrics, baseline_metrics = self._evaluate(
-            model, encoder, bundle.restaurants, users_by_id, val_interactions
+        ranker, val_metrics, ranked_val_metrics, pop_metrics, baseline_metrics = self._evaluate(
+            model,
+            encoder,
+            bundle.restaurants,
+            users_by_id,
+            restaurants_by_id,
+            train_interactions,
+            val_interactions,
         )
 
         return TrainingResult(
             model=model,
+            ranker=ranker,
             encoder=encoder,
             loss_history=loss_history,
             val_metrics=val_metrics,
+            ranked_val_metrics=ranked_val_metrics,
+            popularity_baseline=pop_metrics,
             random_baseline=baseline_metrics,
         )
 
@@ -180,10 +200,20 @@ class TwoTowerTrainer:
         encoder: FeatureEncoder,
         restaurants: list[Restaurant],
         users_by_id: dict[str, User],
+        restaurants_by_id: dict[str, Restaurant],
+        train_interactions: list[Interaction],
         val_interactions: list[Interaction],
-    ) -> tuple[RetrievalMetrics, RetrievalMetrics]:
+    ) -> tuple[
+        CrossFeatureRanker,
+        RetrievalMetrics,
+        RetrievalMetrics,
+        RetrievalMetrics,
+        RetrievalMetrics,
+    ]:
         model.eval()
         catalog_ids = [r.restaurant_id for r in restaurants]
+        id_to_pos = {rid: idx for idx, rid in enumerate(catalog_ids)}
+
         with torch.no_grad():
             enc_items = [encoder.encode_restaurant(r) for r in restaurants]
             item_vecs = model.encode_item(
@@ -192,7 +222,7 @@ class TwoTowerTrainer:
                 torch.tensor([e.continuous for e in enc_items], dtype=torch.float32),
             )  # (N_items, D)
 
-            def recommend_with_model(inter: Interaction, k: int) -> list[str]:
+            def score_user_all_items(inter: Interaction) -> torch.Tensor:
                 u_enc = encoder.encode_user_context(
                     users_by_id[inter.user_id],
                     hour_of_day=inter.hour_of_day,
@@ -203,13 +233,74 @@ class TwoTowerTrainer:
                     torch.tensor([u_enc.cuisine_idx], dtype=torch.long),
                     torch.tensor([u_enc.continuous], dtype=torch.float32),
                 )  # (1, D)
-                scores = torch.matmul(u_vec, item_vecs.T).squeeze(0)  # (N_items,)
+                return torch.matmul(u_vec, item_vecs.T).squeeze(0)  # (N_items,)
+
+            def stage1_score_pair(inter: Interaction, restaurant_id: str) -> float:
+                u_enc = encoder.encode_user_context(
+                    users_by_id[inter.user_id],
+                    hour_of_day=inter.hour_of_day,
+                    day_of_week=inter.day_of_week,
+                )
+                u_vec = model.encode_user(
+                    torch.tensor([u_enc.user_idx], dtype=torch.long),
+                    torch.tensor([u_enc.cuisine_idx], dtype=torch.long),
+                    torch.tensor([u_enc.continuous], dtype=torch.float32),
+                )  # (1, D)
+                item_vec = item_vecs[id_to_pos[restaurant_id]]  # (D,)
+                return float(torch.dot(u_vec.squeeze(0), item_vec).item())
+
+        ranker = CrossFeatureRanker().fit(
+            train_interactions=train_interactions,
+            users_by_id=users_by_id,
+            restaurants_by_id=restaurants_by_id,
+            stage1_score_fn=stage1_score_pair,
+            seed=self._config.seed,
+        )
+
+        with torch.no_grad():
+
+            def recommend_stage1(inter: Interaction, k: int) -> list[str]:
+                scores = score_user_all_items(inter)
                 top_indices = torch.topk(scores, k=min(k, len(catalog_ids))).indices.tolist()
                 return [catalog_ids[i] for i in top_indices]
 
+            def recommend_two_stage(inter: Interaction, k: int) -> list[str]:
+                scores = score_user_all_items(inter)
+                candidate_k = min(max(k * 5, 50), len(catalog_ids))
+                top_vals, top_idxs = torch.topk(scores, k=candidate_k)
+                stage1_recs = [
+                    Recommendation(
+                        restaurant=restaurants_by_id[catalog_ids[i]],
+                        score=float(v),
+                    )
+                    for i, v in zip(top_idxs.tolist(), top_vals.tolist(), strict=True)
+                ]
+                reranked = ranker.rank(
+                    user=users_by_id[inter.user_id],
+                    candidates=stage1_recs,
+                    hour_of_day=inter.hour_of_day,
+                    day_of_week=inter.day_of_week,
+                )
+                return [r.restaurant.restaurant_id for r in reranked[:k]]
+
             val_metrics = evaluate_retrieval(
-                recommend_with_model, val_interactions, k=self._config.eval_k
+                recommend_stage1, val_interactions, k=self._config.eval_k
             )
+            ranked_val_metrics = evaluate_retrieval(
+                recommend_two_stage, val_interactions, k=self._config.eval_k
+            )
+
+        # Popularity baseline: always recommend globally most frequent training items
+        pop_counts = Counter(inter.restaurant_id for inter in train_interactions)
+        popular_ids = [rid for rid, _cnt in pop_counts.most_common()]
+        if len(popular_ids) < len(catalog_ids):
+            seen = set(popular_ids)
+            popular_ids.extend(rid for rid in catalog_ids if rid not in seen)
+
+        def recommend_popular(_inter: Interaction, k: int) -> list[str]:
+            return popular_ids[: min(k, len(popular_ids))]
+
+        pop_metrics = evaluate_retrieval(recommend_popular, val_interactions, k=self._config.eval_k)
 
         rng = random.Random(self._config.seed)
 
@@ -219,4 +310,4 @@ class TwoTowerTrainer:
         baseline_metrics = evaluate_retrieval(
             recommend_random, val_interactions, k=self._config.eval_k
         )
-        return val_metrics, baseline_metrics
+        return ranker, val_metrics, ranked_val_metrics, pop_metrics, baseline_metrics

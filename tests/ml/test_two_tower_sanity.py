@@ -78,9 +78,12 @@ class TestTwoTowerSanity:
         # Gradient flow check: final loss must be clearly lower than initial loss
         assert result.loss_history[-1] < result.loss_history[0]
 
-        # Retrieval quality check: must beat random baseline on temporal validation set
+        # Retrieval quality check: must beat both random and popularity baselines
         assert result.val_metrics.recall_at_k > result.random_baseline.recall_at_k
         assert result.val_metrics.ndcg_at_k > result.random_baseline.ndcg_at_k
+        assert result.val_metrics.recall_at_k > result.popularity_baseline.recall_at_k
+        assert result.ranked_val_metrics.recall_at_k > result.random_baseline.recall_at_k
+        assert result.ranked_val_metrics.ndcg_at_k > result.random_baseline.ndcg_at_k
 
     def test_logq_correction_changes_loss_when_popularity_is_skewed(self) -> None:
         seed_everything(42)
