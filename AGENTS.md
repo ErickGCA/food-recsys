@@ -10,7 +10,8 @@ All code, docstrings, comments, tests, commit messages, and documentation MUST b
 2. **TDD + Acceptance Criteria (AC)**: Write clear `Given / When / Then` acceptance criteria before coding, and follow Red -> Green -> Refactor for deterministic logic and ML sanity checks. See `.agents/rules/testing-tdd.md`.
 3. **Reproducible ML**: Fix random seeds, use temporal train/validation splits, document tensor shapes inline (e.g., `# (batch_size, embedding_dim)`), and centralize hyperparameters. See `.agents/rules/ml-pytorch.md`.
 4. **Stable Data Contracts**: Both the mock generator and future real datasets (e.g., Instacart, Yelp) MUST conform to the schemas in `.agents/rules/data-contracts.md`.
-5. **Didactic Clarity**: When introducing ML/RecSys acronyms or mathematical choices (e.g., BPR loss, L2 normalization, Recall@K, NDCG@K), document the intuition concisely in docstrings or ADRs.
+5. **Backend Reliability & Security**: Enforce idempotency, row-level concurrency locks, monotonic Redis writes with graceful fallback, structured JSON logging, Prometheus metrics, API key auth, and rate limiting. See `.agents/rules/backend-reliability.md`.
+6. **Didactic Clarity & Living Docs**: Document ML/RecSys intuition concisely in docstrings or ADRs, and keep `docs/milestones.md`, `docs/architecture.md`, and `README.md` in sync after every milestone.
 
 ## Toolchain & Quality Gates
 

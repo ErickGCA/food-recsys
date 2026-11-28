@@ -84,6 +84,23 @@ uv run python -m food_recsys.cli --dataset instacart --data-dir data/raw/instaca
 DATASET_SOURCE=instacart USE_EXTERNAL_INFRA=1 uv run uvicorn food_recsys.api.main:app --reload
 ```
 
+### 5. Async Order Worker (Redis Streams + DLQ) & Observability
+
+```bash
+# Consume async orders from Redis Streams (`POST /ingest/orders/async`)
+uv run python -m food_recsys.worker          # continuous loop
+uv run python -m food_recsys.worker --once   # drain one batch and exit
+```
+
+Key endpoints:
+- `GET /` — Interactive 2D PCA demo UI with live User Tower vector & latency bar
+- `GET /docs` — Swagger UI
+- `GET /metrics` — Prometheus metrics
+- `POST /recommend` — Two-stage recommendation (Two-Tower + FAISS + Stage-2 Ranker)
+- `POST /inspect/funnel` — Funnel X-Ray (Stage-1 vs. Stage-2 deltas + 6 cross-features)
+- `POST /orders` — Idempotent sync order ingestion (requires `X-API-Key` + `Idempotency-Key`)
+- `POST /ingest/orders` & `POST /ingest/orders/async` — Batch and async Redis Streams ingestion
+
 ---
 
 ## Quality Gates

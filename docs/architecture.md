@@ -27,14 +27,15 @@ flowchart LR
 
 ## 2. Clean / Hexagonal Layers
 
-- **`domain/`**: Pure business entities (`User`, `Restaurant`, `Interaction`, `Recommendation`) and Ports (`DatasetSource`, `RestaurantRepository`, `UserRepository`, `FeatureStore`, `VectorIndex`). Zero framework imports.
-- **`application/`**: Use cases (`TrainPipeline`, `RecommendService`) that depend strictly on `domain` Ports.
+- **`domain/`**: Pure business entities (`User`, `Restaurant`, `Interaction`, `Order`, `Recommendation`) and Ports (`DatasetSource`, `RestaurantRepository`, `UserRepository`, `OrderRepository`, `FeatureStore`, `VectorIndex`, `UserQueryEncoder`, `CandidateRanker`, `OrderEventPublisher`). Zero framework imports.
+- **`application/`**: Use cases (`RecommendService`, `OrderService`) that depend strictly on `domain` Ports.
 - **`infrastructure/`**: Concrete Adapters:
-  - `data/`: `MockFoodDataset` (v1) and future `InstacartDataset` / `YelpDataset` (v2).
-  - `ml/`: `TwoTowerModel` (PyTorch), `FeaturePreprocessor`, `Trainer`, and offline evaluator (`Recall@K`, `NDCG@K`).
+  - `data/`: `MockFoodDataset` and `InstacartDatasetAdapter` (chunked CSV streaming + Parquet export).
+  - `ml/`: `TwoTowerModel` (PyTorch + LogQ), `CrossFeatureRanker` (Stage-2 MLP), `FeaturePreprocessor`, `TwoTowerTrainer`, and offline evaluator (`Recall@K`, `NDCG@K`, Random & Popularity baselines).
   - `vector_db/`: `FaissVectorIndex` (`IndexFlatIP` on L2-normalized vectors).
-  - `storage/`: `PostgresRestaurantRepository`, `PostgresUserRepository`, and `RedisFeatureStore`.
-- **`api/`**: FastAPI application, request/response schemas, healthcheck, and dependency injection wiring.
+  - `storage/`: `PostgresRestaurantRepository`, `PostgresUserRepository`, `PostgresOrderRepository` (ACID `SELECT ... FOR UPDATE`), `RedisFeatureStore` (versioned Lua + graceful fallback), and `RedisStreamOrderBroker` (consumer group + DLQ).
+  - `observability.py`: Structured JSON logs (`X-Request-ID`) and Prometheus metrics.
+- **`api/`**: FastAPI application (`POST /recommend`, `POST /orders`, `POST /ingest/orders`, `POST /ingest/orders/async`, `POST /inspect/funnel`, `GET /metrics`, `GET /health`), security middlewares (`X-API-Key`, rate limiting), and interactive demo UI (`GET /`).
 
 ## 3. Why This Scales (iFood-Style Delivery Context)
 
