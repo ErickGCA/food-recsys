@@ -8,7 +8,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Protocol, runtime_checkable
 
-from food_recsys.domain.entities import DatasetBundle, Restaurant, User
+from food_recsys.domain.entities import DatasetBundle, Recommendation, Restaurant, User
 
 
 @runtime_checkable
@@ -70,3 +70,16 @@ class UserQueryEncoder(Protocol):
         hour_of_day: int,
         day_of_week: int,
     ) -> list[float]: ...
+
+
+@runtime_checkable
+class CandidateRanker(Protocol):
+    """Stage-2 ranking port re-scoring filtered Stage-1 retrieval candidates."""
+
+    def rank(
+        self,
+        user: User,
+        candidates: Sequence[Recommendation],
+        hour_of_day: int,
+        day_of_week: int,
+    ) -> list[Recommendation]: ...

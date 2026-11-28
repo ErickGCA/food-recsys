@@ -19,8 +19,9 @@ flowchart LR
         REQ["POST /recommend\n(user_id, hour, day)"] --> RD
         RD -->|"User Features"| UT["User Tower\n(1 forward pass)"]
         UT --> F
-        F -->|"Top-K IDs"| PG
-        PG -->|"Enriched Restaurants"| RES["Ranked Response"]
+        F -->|"Top-50 Candidates"| PG
+        PG -->|"Open-Hour Filter"| RK["Stage-2 Ranker\n(Cross-Feature MLP)"]
+        RK -->|"Top-K + Timings"| RES["Ranked Response"]
     end
 ```
 

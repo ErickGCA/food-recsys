@@ -22,4 +22,8 @@ description: PyTorch modeling, reproducibility, training hygiene, and vector sea
 - Fit encoders/scalers (vocabulary maps, price normalization) strictly on the **training split**, then transform validation/test.
 
 ## 4. Offline Evaluation Metrics
-- Report at least **`Recall@K`** and **`NDCG@K`** (default `K=10`) against the full item catalog indexed in FAISS, plus a **popularity/random baseline** for comparison.
+- Report at least **`Recall@K`** and **`NDCG@K`** (default `K=10`) against the full item catalog indexed in FAISS, comparing:
+  1. **Random baseline**
+  2. **Popularity baseline** (top-K most frequent training items)
+  3. **Stage-1 Two-Tower retrieval**
+  4. **Stage-2 Cross-Feature Ranking** (when enabled)
