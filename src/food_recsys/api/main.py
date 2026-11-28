@@ -13,6 +13,7 @@ from dataclasses import dataclass
 
 import numpy as np
 import torch
+from numpy.typing import NDArray
 
 from food_recsys.api.app import create_app
 from food_recsys.api.schemas import EmbeddingPointDTO, UserSummaryDTO
@@ -60,18 +61,33 @@ class _LocalDictRedis:
         return self._data.get(name)
 
 
-def project_embeddings_pca_2d(
+@dataclass
+class _PcaProjector:
+    """Projects D-dimensional embeddings into the fitted 2D PCA basis."""
+
+    mean: NDArray[np.float32]
+    components: NDArray[np.float32]  # (2, D)
+
+    def transform_one(self, vector: list[float]) -> tuple[float, float]:
+        vec = np.asarray(vector, dtype=np.float32)  # (D,)
+        coords = (vec - self.mean) @ self.components.T  # (2,)
+        return (round(float(coords[0]), 4), round(float(coords[1]), 4))
+
+
+def fit_pca_2d(
     restaurants: list[Restaurant],
     vectors: list[list[float]],
-) -> list[EmbeddingPointDTO]:
-    """Project D-dimensional restaurant embeddings to 2D via NumPy SVD (PCA)."""
+) -> tuple[list[EmbeddingPointDTO], _PcaProjector | None]:
+    """Fit 2D PCA via NumPy SVD on catalog embeddings and return points + projector."""
     if len(vectors) < 2:
-        return []
+        return [], None
     matrix = np.asarray(vectors, dtype=np.float32)  # (N, D)
-    centered = matrix - matrix.mean(axis=0, keepdims=True)
+    mean = matrix.mean(axis=0)
+    centered = matrix - mean
     _, _, vt = np.linalg.svd(centered, full_matrices=False)
-    coords = centered @ vt[:2].T  # (N, 2)
-    return [
+    components = vt[:2]  # (2, D)
+    coords = centered @ components.T  # (N, 2)
+    points = [
         EmbeddingPointDTO(
             restaurant_id=rest.restaurant_id,
             name=rest.name,
@@ -81,14 +97,32 @@ def project_embeddings_pca_2d(
         )
         for i, rest in enumerate(restaurants)
     ]
+    return points, _PcaProjector(mean=mean, components=components)
 
 
 @dataclass
 class _RuntimeContainer:
     service: RecommendService
     order_service: OrderService
+    query_encoder: PyTorchUserQueryEncoder
+    user_repo: PostgresUserRepository
+    feature_store: RedisFeatureStore
+    pca: _PcaProjector | None
     sample_users: list[UserSummaryDTO]
     embeddings_2d: list[EmbeddingPointDTO]
+
+    def project_user(self, user_id: str, hour_of_day: int, day_of_week: int) -> tuple[float, float]:
+        if self.pca is None:
+            return (0.0, 0.0)
+        from food_recsys.domain.entities import User
+
+        user = (
+            self.feature_store.get_user_features(user_id)
+            or self.user_repo.get_by_id(user_id)
+            or User(user_id=user_id, avg_ticket=50.0, preferred_cuisine="unknown")
+        )
+        vec = self.query_encoder.encode_user_vector(user, hour_of_day, day_of_week)
+        return self.pca.transform_one(vec)
 
 
 def _bootstrap_runtime() -> _RuntimeContainer:
@@ -166,10 +200,14 @@ def _bootstrap_runtime() -> _RuntimeContainer:
         )
         for u in bundle.users[:25]
     ]
-    embeddings_2d = project_embeddings_pca_2d(bundle.restaurants, item_vectors)
+    embeddings_2d, pca = fit_pca_2d(bundle.restaurants, item_vectors)
     return _RuntimeContainer(
         service=service,
         order_service=order_service,
+        query_encoder=query_encoder,
+        user_repo=user_repo,
+        feature_store=feature_store,
+        pca=pca,
         sample_users=sample_users,
         embeddings_2d=embeddings_2d,
     )
@@ -190,4 +228,5 @@ app = create_app(
     users_provider=lambda: _get_container().sample_users,
     embeddings_provider=lambda: _get_container().embeddings_2d,
     order_service_provider=lambda: _get_container().order_service,
+    user_point_provider=lambda uid, h, d: _get_container().project_user(uid, h, d),
 )

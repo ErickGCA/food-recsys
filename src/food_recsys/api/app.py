@@ -30,6 +30,7 @@ def create_app(
     users_provider: Callable[[], list[UserSummaryDTO]] | None = None,
     embeddings_provider: Callable[[], list[EmbeddingPointDTO]] | None = None,
     order_service_provider: Callable[[], OrderService] | None = None,
+    user_point_provider: Callable[[str, int, int], tuple[float, float]] | None = None,
 ) -> FastAPI:
     """Build a FastAPI application with injected RecommendService dependency."""
     app = FastAPI(
@@ -88,6 +89,11 @@ def create_app(
             )
             for rec in recs
         ]
+        user_point_2d = (
+            user_point_provider(payload.user_id, payload.hour_of_day, payload.day_of_week)
+            if user_point_provider is not None
+            else None
+        )
         return RecommendResponse(
             user_id=payload.user_id,
             hour_of_day=payload.hour_of_day,
@@ -101,6 +107,7 @@ def create_app(
                 ranking_ms=timings.ranking_ms,
                 total_ms=timings.total_ms,
             ),
+            user_point_2d=user_point_2d,
         )
 
     @app.post(

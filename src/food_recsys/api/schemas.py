@@ -59,6 +59,7 @@ class RecommendResponse(BaseModel):
     day_of_week: int
     recommendations: list[RecommendationItemDTO]
     timings_ms: StageTimingsDTO
+    user_point_2d: tuple[float, float] | None = None
 
 
 class UserSummaryDTO(BaseModel):

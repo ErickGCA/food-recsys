@@ -3,23 +3,31 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Food RecSys — Two-Tower + FAISS Demo</title>
+  <title>Food RecSys — Inside the Two-Tower Neural Network</title>
   <style>
     :root {
       --bg: #0f1117; --card: #181c26; --border: #262c3d;
-      --text: #e6e9f2; --muted: #9aa4bf; --accent: #ea1d2c;
+      --text: #e6e9f2; --muted: #9aa4bf; --accent: #ea1d2c; --green: #9ece6a;
     }
     * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
     body { margin: 0; background: var(--bg); color: var(--text); padding: 24px; }
-    .wrap { max-width: 1120px; margin: 0 auto; }
-    header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px; }
+    .wrap { max-width: 1180px; margin: 0 auto; }
+    header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; }
     h1 { margin: 0; font-size: 1.4rem; }
     a { color: #7aa2f7; text-decoration: none; font-size: 0.9rem; }
     .controls {
       display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
       gap: 14px; background: var(--card); border: 1px solid var(--border);
-      border-radius: 12px; padding: 16px; margin-bottom: 20px;
+      border-radius: 12px; padding: 14px 16px; margin-bottom: 12px;
     }
+    .timings {
+      display: flex; flex-wrap: wrap; gap: 10px; align-items: center;
+      background: var(--card); border: 1px solid var(--border);
+      border-radius: 10px; padding: 10px 14px; margin-bottom: 18px; font-size: 0.8rem; color: var(--muted);
+    }
+    .pill { background: #12151e; border: 1px solid var(--border); border-radius: 8px; padding: 4px 10px; }
+    .pill strong { color: var(--text); }
+    .pill.total strong { color: var(--green); }
     label { display: block; font-size: 0.78rem; color: var(--muted); margin-bottom: 6px; }
     select, input[type="range"] { width: 100%; background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 8px; }
     .grid { display: grid; grid-template-columns: 1.15fr 1fr; gap: 20px; }
@@ -27,24 +35,39 @@
     .panel { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 16px; }
     .panel h2 { margin: 0 0 12px; font-size: 1rem; color: var(--muted); }
     .rec-card {
-      display: flex; justify-content: space-between; align-items: center;
+      display: flex; justify-content: space-between; align-items: center; gap: 10px;
       padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px;
       margin-bottom: 8px; background: #12151e;
     }
     .badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 0.72rem; font-weight: 600; color: #0f1117; margin-right: 6px; }
     .meta { font-size: 0.8rem; color: var(--muted); margin-top: 3px; }
-    .score { font-weight: 700; font-size: 0.92rem; color: #9ece6a; }
-    canvas { width: 100%; height: 380px; background: #12151e; border-radius: 10px; border: 1px solid var(--border); display: block; }
+    .right-col { display: flex; align-items: center; gap: 10px; }
+    .score { font-weight: 700; font-size: 0.92rem; color: var(--green); min-width: 48px; text-align: right; }
+    .order-btn {
+      background: #232a3d; color: var(--text); border: 1px solid #394463;
+      border-radius: 8px; padding: 5px 10px; font-size: 0.76rem; cursor: pointer;
+    }
+    .order-btn:hover { background: var(--accent); border-color: var(--accent); color: #fff; }
+    canvas { width: 100%; height: 400px; background: #12151e; border-radius: 10px; border: 1px solid var(--border); display: block; }
     .legend { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 10px; font-size: 0.78rem; color: var(--muted); }
     .dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; margin-right: 4px; vertical-align: middle; }
+    .explainer {
+      margin-top: 12px; padding: 10px 12px; border-radius: 8px; background: #12151e;
+      border: 1px solid var(--border); font-size: 0.78rem; color: var(--muted); line-height: 1.45;
+    }
+    .toast {
+      position: fixed; bottom: 20px; right: 20px; background: #1e293b; color: #e2e8f0;
+      border: 1px solid #38bdf8; border-radius: 10px; padding: 10px 14px; font-size: 0.84rem;
+      display: none; box-shadow: 0 8px 24px rgba(0,0,0,0.45);
+    }
   </style>
 </head>
 <body>
   <div class="wrap">
     <header>
       <div>
-        <h1>Food RecSys — Two-Tower + FAISS</h1>
-        <div class="meta">Change user or meal time to watch recommendations and FAISS scores adapt live.</div>
+        <h1>Food RecSys — Inside the Two-Tower Neural Network</h1>
+        <div class="meta">Drag the clock or click <strong>+ Order</strong> to watch the User Tower vector, FAISS retrieval, and Stage-2 Ranker adapt live.</div>
       </div>
       <a href="/docs" target="_blank">Open Swagger UI (/docs) &rarr;</a>
     </header>
@@ -69,18 +92,27 @@
       </div>
     </div>
 
+    <div class="timings" id="timingsBar">
+      <span>Live Pipeline Latency:</span>
+      <span class="pill">Loading...</span>
+    </div>
+
     <div class="grid">
       <div class="panel">
-        <h2>Top-8 Recommended Restaurants</h2>
+        <h2>Top-8 Ranked Recommendations (Stage-2 Score)</h2>
         <div id="recList">Loading...</div>
       </div>
       <div class="panel">
-        <h2>Learned Restaurant Embeddings (2D PCA)</h2>
-        <canvas id="embCanvas" width="480" height="380"></canvas>
+        <h2>Learned Embedding Space (2D PCA) &amp; Live User Vector</h2>
+        <canvas id="embCanvas" width="500" height="400"></canvas>
         <div class="legend" id="legend"></div>
+        <div class="explainer">
+          <strong>How to read this map:</strong> Each colored dot is a 64-dim item embedding learned by the <em>Item Tower</em> and projected to 2D via PCA. The red/white diamond (<strong>YOU</strong>) is the live <em>User Tower</em> vector for the selected user + time, with dashed lines to the Top-8 matches retrieved by FAISS and re-ranked by the Stage-2 MLP.
+        </div>
       </div>
     </div>
   </div>
+  <div class="toast" id="toast"></div>
 
   <script>
     const PALETTE = [
@@ -90,13 +122,13 @@
     const COLORS = {};
     function colorFor(cuisine) {
       if (!COLORS[cuisine]) {
-        const idx = Object.keys(COLORS).length % PALETTE.length;
-        COLORS[cuisine] = PALETTE[idx];
+        COLORS[cuisine] = PALETTE[Object.keys(COLORS).length % PALETTE.length];
       }
       return COLORS[cuisine];
     }
     let allPoints = [];
     let highlightedIds = new Set();
+    let userPoint = null;
 
     function mealLabel(h) {
       if (h >= 6 && h <= 10) return "Breakfast";
@@ -105,25 +137,52 @@
       return "Late Night";
     }
 
+    function showToast(msg) {
+      const el = document.getElementById("toast");
+      el.textContent = msg;
+      el.style.display = "block";
+      clearTimeout(window._toastTimer);
+      window._toastTimer = setTimeout(() => { el.style.display = "none"; }, 3500);
+    }
+
     function drawEmbeddings() {
       const canvas = document.getElementById("embCanvas");
       const ctx = canvas.getContext("2d");
       ctx.clearRect(0, 0, canvas.width, canvas.height);
       if (!allPoints.length) return;
 
-      const xs = allPoints.map(p => p.x), ys = allPoints.map(p => p.y);
+      const xs = allPoints.map(p => p.x);
+      const ys = allPoints.map(p => p.y);
+      if (userPoint) { xs.push(userPoint[0]); ys.push(userPoint[1]); }
       const minX = Math.min(...xs), maxX = Math.max(...xs);
       const minY = Math.min(...ys), maxY = Math.max(...ys);
-      const pad = 28;
+      const pad = 32;
       const sx = x => pad + ((x - minX) / (maxX - minX || 1)) * (canvas.width - 2 * pad);
       const sy = y => pad + ((y - minY) / (maxY - minY || 1)) * (canvas.height - 2 * pad);
+
+      // Dashed rays from User Vector to Top-8 selected items
+      if (userPoint) {
+        const ux = sx(userPoint[0]), uy = sy(userPoint[1]);
+        ctx.save();
+        ctx.setLineDash([4, 4]);
+        ctx.strokeStyle = "rgba(255, 255, 255, 0.28)";
+        ctx.lineWidth = 1.2;
+        for (const p of allPoints) {
+          if (!highlightedIds.has(p.restaurant_id)) continue;
+          ctx.beginPath();
+          ctx.moveTo(ux, uy);
+          ctx.lineTo(sx(p.x), sy(p.y));
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
 
       for (const p of allPoints) {
         const isHit = highlightedIds.has(p.restaurant_id);
         ctx.beginPath();
-        ctx.arc(sx(p.x), sy(p.y), isHit ? 7 : 4, 0, Math.PI * 2);
+        ctx.arc(sx(p.x), sy(p.y), isHit ? 6.5 : 3.8, 0, Math.PI * 2);
         ctx.fillStyle = colorFor(p.cuisine);
-        ctx.globalAlpha = isHit ? 1.0 : 0.45;
+        ctx.globalAlpha = isHit ? 1.0 : 0.42;
         ctx.fill();
         if (isHit) {
           ctx.lineWidth = 2;
@@ -132,6 +191,37 @@
         }
       }
       ctx.globalAlpha = 1.0;
+
+      // Draw live User Tower vector as a glowing diamond
+      if (userPoint) {
+        const ux = sx(userPoint[0]), uy = sy(userPoint[1]);
+        ctx.save();
+        ctx.translate(ux, uy);
+        ctx.rotate(Math.PI / 4);
+        ctx.fillStyle = "#ea1d2c";
+        ctx.strokeStyle = "#ffffff";
+        ctx.lineWidth = 2.5;
+        ctx.fillRect(-7, -7, 14, 14);
+        ctx.strokeRect(-7, -7, 14, 14);
+        ctx.restore();
+        ctx.fillStyle = "#ffffff";
+        ctx.font = "bold 11px system-ui, sans-serif";
+        ctx.fillText("YOU", ux + 11, uy + 4);
+      }
+    }
+
+    async function placeOrder(restaurantId, name, priceTier) {
+      const userId = document.getElementById("userSelect").value;
+      const orderValue = [25, 45, 75, 115][Math.max(0, Math.min(3, priceTier - 1))];
+      const res = await fetch("/orders", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ user_id: userId, restaurant_id: restaurantId, order_value: orderValue })
+      });
+      if (!res.ok) { showToast("Order failed (" + res.status + ")"); return; }
+      const data = await res.json();
+      showToast(`Order ${data.order.order_id} saved! ${userId} refreshed in Redis (pref: ${data.updated_user.preferred_cuisine}, avg R$${data.updated_user.avg_ticket.toFixed(0)})`);
+      await refreshRecs();
     }
 
     async function refreshRecs() {
@@ -147,12 +237,31 @@
       });
       const data = await res.json();
       highlightedIds = new Set(data.recommendations.map(r => r.restaurant.restaurant_id));
+      userPoint = data.user_point_2d || null;
       drawEmbeddings();
 
+      const t = data.timings_ms;
+      if (t) {
+        document.getElementById("timingsBar").innerHTML = `
+          <span><strong>Pipeline Latency:</strong></span>
+          <span class="pill">Redis/User: <strong>${t.user_lookup_ms.toFixed(2)} ms</strong></span>
+          <span class="pill">UserTower: <strong>${t.user_tower_ms.toFixed(2)} ms</strong></span>
+          <span class="pill">FAISS: <strong>${t.faiss_search_ms.toFixed(2)} ms</strong></span>
+          <span class="pill">Postgres + Filter: <strong>${t.enrichment_ms.toFixed(2)} ms</strong></span>
+          <span class="pill">Stage-2 Ranker: <strong>${t.ranking_ms.toFixed(2)} ms</strong></span>
+          <span class="pill total">Total: <strong>${t.total_ms.toFixed(2)} ms</strong></span>
+        `;
+      }
+
       const list = document.getElementById("recList");
+      if (!data.recommendations.length) {
+        list.innerHTML = `<div class="meta">No open restaurants match this hour.</div>`;
+        return;
+      }
       list.innerHTML = data.recommendations.map((item, idx) => {
         const r = item.restaurant;
         const color = colorFor(r.cuisine);
+        const safeName = r.name.replace(/'/g, "\\'");
         return `
           <div class="rec-card">
             <div>
@@ -162,7 +271,10 @@
                 ${"$".repeat(r.price_tier)} &middot; &#9733; ${r.rating} &middot; ${r.avg_delivery_min} min &middot; ${String(r.open_hour).padStart(2, "0")}h&ndash;${String(r.close_hour).padStart(2, "0")}h
               </div>
             </div>
-            <div class="score">${item.score.toFixed(3)}</div>
+            <div class="right-col">
+              <div class="score">${item.score.toFixed(3)}</div>
+              <button class="order-btn" onclick="placeOrder('${r.restaurant_id}', '${safeName}', ${r.price_tier})">+ Order</button>
+            </div>
           </div>`;
       }).join("");
     }
@@ -181,7 +293,7 @@
       uniqueCuisines.forEach(c => colorFor(c));
       document.getElementById("legend").innerHTML = uniqueCuisines.slice(0, 12).map(c =>
         `<span><span class="dot" style="background:${colorFor(c)}"></span>${c}</span>`
-      ).join("") + `<span><span class="dot" style="background:#fff"></span>Top-8 Selected</span>`;
+      ).join("") + `<span><span class="dot" style="background:#fff"></span>Top-8</span><span><span class="dot" style="background:#ea1d2c"></span>YOU (User Tower)</span>`;
 
       sel.addEventListener("change", refreshRecs);
       document.getElementById("hourSlider").addEventListener("input", refreshRecs);
