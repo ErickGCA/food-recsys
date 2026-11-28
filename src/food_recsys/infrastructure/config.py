@@ -18,6 +18,7 @@ class AppSettings(BaseSettings):
     feature_ttl_seconds: int = 3600
     api_key: str = "dev-recsys-key"
     rate_limit_per_minute: int = 120
+    cors_origins: str = "http://localhost:5173,http://localhost:3000"
     artifacts_dir: Path = Path("artifacts")
     data_dir: Path = Path("data")
     random_seed: int = 42

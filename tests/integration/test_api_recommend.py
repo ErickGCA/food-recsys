@@ -255,3 +255,16 @@ class TestFastApiEndpoints:
         ab_body = ab_resp.json()
         assert ab_body["with_logq"]["use_logq"] is True
         assert ab_body["without_logq"]["use_logq"] is False
+
+    def test_cors_preflight_allows_local_frontend_origin(self) -> None:
+        client = _build_test_client()
+        resp = client.options(
+            "/inspect/funnel",
+            headers={
+                "Origin": "http://localhost:5173",
+                "Access-Control-Request-Method": "POST",
+                "Access-Control-Request-Headers": "Content-Type,X-API-Key",
+            },
+        )
+        assert resp.status_code == 200
+        assert resp.headers.get("access-control-allow-origin") == "http://localhost:5173"

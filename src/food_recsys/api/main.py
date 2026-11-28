@@ -349,4 +349,5 @@ app = create_app(
     logq_ab_provider=lambda: _get_container().logq_ab,
     api_key=_settings.api_key,
     rate_limit_per_minute=_settings.rate_limit_per_minute,
+    cors_origins=[o.strip() for o in _settings.cors_origins.split(",") if o.strip()],
 )

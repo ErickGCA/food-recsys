@@ -5,6 +5,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response, status
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 
@@ -62,6 +63,7 @@ def create_app(
     logq_ab_provider: Callable[[], LogQComparisonResponse | None] | None = None,
     api_key: str | None = None,
     rate_limit_per_minute: int = 120,
+    cors_origins: list[str] | None = None,
 ) -> FastAPI:
     """Build a hardened FastAPI application with DI, security, and observability."""
     configure_structured_logging()
@@ -76,6 +78,19 @@ def create_app(
         limiter=InMemoryRateLimiter(max_requests=rate_limit_per_minute, window_seconds=60),
     )
     app.add_middleware(RequestContextMiddleware)
+    allowed_origins = (
+        cors_origins
+        if cors_origins is not None
+        else ["http://localhost:5173", "http://localhost:3000"]
+    )
+    if allowed_origins:
+        app.add_middleware(
+            CORSMiddleware,
+            allow_origins=allowed_origins,
+            allow_credentials=True,
+            allow_methods=["*"],
+            allow_headers=["*"],
+        )
 
     @app.exception_handler(Exception)
     async def unhandled_exception_handler(_request: Request, _exc: Exception) -> JSONResponse:
