@@ -13,6 +13,7 @@ dependencies = [
     "alembic>=1.14.0",
     "psycopg[binary]>=3.2.3",
     "redis>=5.2.0",
+    "prometheus-client>=0.21.0",
     "numpy>=1.26.0,<2.3.0",
     "pandas>=2.2.0",
     "pyarrow>=17.0.0",
