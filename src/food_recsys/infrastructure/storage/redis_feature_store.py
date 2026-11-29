@@ -2,6 +2,7 @@
 
 import json
 import logging
+from collections.abc import Sequence
 from typing import Protocol
 
 from redis import Redis
@@ -108,6 +109,31 @@ class RedisFeatureStore:
             return None
         payload = raw.decode("utf-8") if isinstance(raw, bytes) else raw
         return User.model_validate_json(payload)
+
+    def get_many_user_features(self, user_ids: Sequence[str]) -> dict[str, User]:
+        """Fetch multiple user feature records in a single Redis MGET round trip."""
+        if not user_ids:
+            return {}
+        keys = [self._make_key(uid) for uid in user_ids]
+        mget_fn = getattr(self._client, "mget", None)
+        try:
+            raw_values: Sequence[str | bytes | None] = (
+                mget_fn(keys) if callable(mget_fn) else [self._client.get(k) for k in keys]
+            )
+        except RedisError as exc:
+            logger.warning(
+                "redis_batch_read_failed",
+                extra={"user_count": len(user_ids), "error": str(exc)},
+            )
+            return {}
+
+        result: dict[str, User] = {}
+        for uid, raw in zip(user_ids, raw_values, strict=False):
+            if raw is None:
+                continue
+            payload = raw.decode("utf-8") if isinstance(raw, bytes) else raw
+            result[uid] = User.model_validate_json(payload)
+        return result
 
     def delete_user_features(self, user_id: str) -> bool:
         """Evict a user's cached features from Redis (returns True if key existed)."""

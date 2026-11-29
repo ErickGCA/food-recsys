@@ -9,6 +9,7 @@ Uses in-memory storage by default for zero-friction local demos; set
 """
 
 import os
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 import numpy as np
@@ -73,6 +74,9 @@ class _LocalDictRedis:
 
     def get(self, name: str) -> str | None:
         return self._data.get(name)
+
+    def mget(self, keys: Sequence[str]) -> list[str | None]:
+        return [self._data.get(k) for k in keys]
 
     def delete(self, *names: str) -> int:
         removed = 0
@@ -151,11 +155,16 @@ class _RuntimeContainer:
 
     def list_live_sample_users(self) -> list[UserSummaryDTO]:
         """Return sample users hydrated with the latest Redis/PostgreSQL features."""
+        user_ids = [u.user_id for u in self.sample_users]
+        cached = self.feature_store.get_many_user_features(user_ids)
+        missing_ids = [uid for uid in user_ids if uid not in cached]
+        persisted = (
+            {u.user_id: u for u in self.user_repo.get_by_ids(missing_ids)} if missing_ids else {}
+        )
+
         live: list[UserSummaryDTO] = []
         for fallback in self.sample_users:
-            user = self.feature_store.get_user_features(
-                fallback.user_id
-            ) or self.user_repo.get_by_id(fallback.user_id)
+            user = cached.get(fallback.user_id) or persisted.get(fallback.user_id)
             if user is not None:
                 live.append(
                     UserSummaryDTO(

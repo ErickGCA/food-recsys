@@ -56,6 +56,22 @@ class PostgresUserRepository:
                 version=record.version,
             )
 
+    def get_by_ids(self, user_ids: Sequence[str]) -> list[User]:
+        if not user_ids:
+            return []
+        with self._session_factory() as session:
+            stmt = select(UserRecord).where(UserRecord.user_id.in_(user_ids))
+            records = session.scalars(stmt).all()
+            return [
+                User(
+                    user_id=r.user_id,
+                    avg_ticket=r.avg_ticket,
+                    preferred_cuisine=r.preferred_cuisine,
+                    version=r.version,
+                )
+                for r in records
+            ]
+
 
 class PostgresRestaurantRepository:
     """Operational persistence adapter for restaurants (PostgreSQL via SQLAlchemy)."""
