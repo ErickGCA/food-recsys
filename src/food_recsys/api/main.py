@@ -149,6 +149,25 @@ class _RuntimeContainer:
         vec = self.query_encoder.encode_user_vector(user, hour_of_day, day_of_week)
         return self.pca.transform_one(vec)
 
+    def list_live_sample_users(self) -> list[UserSummaryDTO]:
+        """Return sample users hydrated with the latest Redis/PostgreSQL features."""
+        live: list[UserSummaryDTO] = []
+        for fallback in self.sample_users:
+            user = self.feature_store.get_user_features(
+                fallback.user_id
+            ) or self.user_repo.get_by_id(fallback.user_id)
+            if user is not None:
+                live.append(
+                    UserSummaryDTO(
+                        user_id=user.user_id,
+                        avg_ticket=user.avg_ticket,
+                        preferred_cuisine=user.preferred_cuisine,
+                    )
+                )
+            else:
+                live.append(fallback)
+        return live
+
 
 def _to_epoch_dtos(snapshots: list[EpochSnapshot]) -> list[EpochSnapshotDTO]:
     return [
@@ -338,7 +357,7 @@ def _explain_candidate(user: User, restaurant: Restaurant, score: float) -> dict
 
 app = create_app(
     service_provider=lambda: _get_container().service,
-    users_provider=lambda: _get_container().sample_users,
+    users_provider=lambda: _get_container().list_live_sample_users(),
     embeddings_provider=lambda: _get_container().embeddings_2d,
     order_service_provider=lambda: _get_container().order_service,
     user_point_provider=lambda uid, h, d: _get_container().project_user(uid, h, d),
