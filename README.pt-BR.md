@@ -90,3 +90,8 @@ uv run ruff format --check .
 uv run mypy src tests
 uv run pytest --cov=food_recsys --cov-fail-under=85
 ```
+
+## Licenca
+
+- **Codigo:** [Licenca MIT](LICENSE)
+- **Conteudo didatico e documentacao:** [CC-BY-4.0](https://creativecommons.org/licenses/by/4.0/)
