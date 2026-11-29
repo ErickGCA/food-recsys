@@ -14,7 +14,7 @@ Instead of reading static diagrams about how modern recommendation engines work,
 
 Use the interactive React frontend in [**`food-recsys-lab`**](https://github.com/ErickGCA/food-recsys-lab) to explore these endpoints visually with guided learning tracks, Funnel X-Ray, 2D Embedding Space, Training Time Machine, and LogQ A/B experiments.
 
-<!-- TODO: Replace with screenshot/GIF of the interactive Under the Hood RecSys track -->
+![Under the Hood - Funnel X-Ray](https://raw.githubusercontent.com/ErickGCA/food-recsys-lab/main/docs/assets/funnel-playground.png)
 
 ---
 

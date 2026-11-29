@@ -14,7 +14,7 @@ Em vez de apenas ler diagramas estaticos sobre como motores de recomendacao mode
 
 Use o frontend interativo em React no repositorio [**`food-recsys-lab`**](https://github.com/ErickGCA/food-recsys-lab) para explorar esses endpoints visualmente com trilhas guiadas, Funnel X-Ray, Mapa de Embeddings 2D, Time Machine de treino e comparacao A/B de LogQ.
 
-<!-- TODO: Replace with screenshot/GIF of the interactive Under the Hood RecSys track -->
+![Under the Hood - Funnel X-Ray](https://raw.githubusercontent.com/ErickGCA/food-recsys-lab/main/docs/assets/funnel-playground.png)
 
 ---
 
