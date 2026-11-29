@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+uv run mypy src tests
+uv run pytest --cov=food_recsys --cov-fail-under=85
