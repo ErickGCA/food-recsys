@@ -2,11 +2,10 @@
 
 import hmac
 from collections.abc import Callable
-from pathlib import Path
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response, status
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import JSONResponse
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 
 from food_recsys.api.schemas import (
@@ -46,8 +45,6 @@ from food_recsys.infrastructure.observability import (
     configure_structured_logging,
     request_id_ctx,
 )
-
-_STATIC_INDEX = Path(__file__).parent / "static" / "index.html"
 
 
 def create_app(
@@ -116,10 +113,6 @@ def create_app(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="Invalid or missing X-API-Key header.",
             )
-
-    @app.get("/", response_class=HTMLResponse, include_in_schema=False)
-    def demo_ui() -> HTMLResponse:
-        return HTMLResponse(content=_STATIC_INDEX.read_text(encoding="utf-8"))
 
     @app.get("/health", response_model=HealthResponse, tags=["system"])
     def health() -> HealthResponse:

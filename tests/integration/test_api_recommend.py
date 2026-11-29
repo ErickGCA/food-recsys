@@ -93,14 +93,12 @@ def _build_test_client() -> TestClient:
 
 
 class TestFastApiEndpoints:
-    def test_health_and_demo_ui_endpoints(self) -> None:
+    def test_health_and_demo_endpoints_without_embedded_ui(self) -> None:
         client = _build_test_client()
         assert client.get("/health").status_code == 200
         assert client.get("/health").json() == {"status": "ok"}
 
-        ui_resp = client.get("/")
-        assert ui_resp.status_code == 200
-        assert "Food RecSys" in ui_resp.text
+        assert client.get("/").status_code == 404
         assert client.get("/users").status_code == 200
         assert client.get("/embeddings").status_code == 200
 
