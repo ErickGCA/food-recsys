@@ -8,9 +8,9 @@ from redis.exceptions import ConnectionError as RedisConnectionError
 
 from food_recsys.api.app import create_app
 from food_recsys.api.main import _LocalDictRedis, _RuntimeContainer
-from food_recsys.api.schemas import UserSummaryDTO
 from food_recsys.application.order_service import OrderService
 from food_recsys.application.recommend_service import RecommendService
+from food_recsys.application.sample_user_service import SampleUserService
 from food_recsys.domain.entities import Restaurant, User
 from food_recsys.infrastructure.ml.query_encoder import PyTorchUserQueryEncoder
 from food_recsys.infrastructure.storage.postgres_models import (
@@ -56,14 +56,12 @@ def test_get_users_reflects_updated_avg_ticket_after_order() -> None:
         ranker=None,
         user_repo=user_repo,
         feature_store=feature_store,
+        sample_user_service=SampleUserService(
+            feature_store=feature_store,
+            user_repo=user_repo,
+            fallback_users=[seeded_user],
+        ),
         pca=None,
-        sample_users=[
-            UserSummaryDTO(
-                user_id=seeded_user.user_id,
-                avg_ticket=seeded_user.avg_ticket,
-                preferred_cuisine=seeded_user.preferred_cuisine,
-            )
-        ],
         embeddings_2d=[],
         epoch_snapshots=[],
         logq_ab=None,
@@ -126,19 +124,23 @@ def test_get_users_falls_back_to_repo_and_startup_sample_on_redis_outage() -> No
         ranker=None,
         user_repo=user_repo,
         feature_store=feature_store,
+        sample_user_service=SampleUserService(
+            feature_store=feature_store,
+            user_repo=user_repo,
+            fallback_users=[
+                User(
+                    user_id="u_db_1",
+                    avg_ticket=30.0,
+                    preferred_cuisine="pizza",
+                ),
+                User(
+                    user_id="u_startup_only",
+                    avg_ticket=42.5,
+                    preferred_cuisine="mexican",
+                ),
+            ],
+        ),
         pca=None,
-        sample_users=[
-            UserSummaryDTO(
-                user_id="u_db_1",
-                avg_ticket=30.0,
-                preferred_cuisine="pizza",
-            ),
-            UserSummaryDTO(
-                user_id="u_startup_only",
-                avg_ticket=42.5,
-                preferred_cuisine="mexican",
-            ),
-        ],
         embeddings_2d=[],
         epoch_snapshots=[],
         logq_ab=None,
@@ -210,12 +212,16 @@ def test_get_users_uses_single_batch_lookup_for_cache_and_repo() -> None:
         ranker=None,
         user_repo=user_repo,
         feature_store=feature_store,
+        sample_user_service=SampleUserService(
+            feature_store=feature_store,
+            user_repo=user_repo,
+            fallback_users=[
+                User(user_id="u_batch_1", avg_ticket=20.0, preferred_cuisine="pizza"),
+                User(user_id="u_batch_2", avg_ticket=25.0, preferred_cuisine="burger"),
+                User(user_id="u_batch_3", avg_ticket=35.0, preferred_cuisine="thai"),
+            ],
+        ),
         pca=None,
-        sample_users=[
-            UserSummaryDTO(user_id="u_batch_1", avg_ticket=20.0, preferred_cuisine="pizza"),
-            UserSummaryDTO(user_id="u_batch_2", avg_ticket=25.0, preferred_cuisine="burger"),
-            UserSummaryDTO(user_id="u_batch_3", avg_ticket=35.0, preferred_cuisine="thai"),
-        ],
         embeddings_2d=[],
         epoch_snapshots=[],
         logq_ab=None,

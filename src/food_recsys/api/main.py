@@ -27,6 +27,7 @@ from food_recsys.api.schemas import (
 )
 from food_recsys.application.order_service import OrderService
 from food_recsys.application.recommend_service import RecommendService
+from food_recsys.application.sample_user_service import SampleUserService
 from food_recsys.domain.entities import Restaurant, User
 from food_recsys.infrastructure.config import AppSettings
 from food_recsys.infrastructure.data.instacart_adapter import (
@@ -134,8 +135,8 @@ class _RuntimeContainer:
     ranker: CrossFeatureRanker | None
     user_repo: PostgresUserRepository
     feature_store: RedisFeatureStore
+    sample_user_service: SampleUserService
     pca: _PcaProjector | None
-    sample_users: list[UserSummaryDTO]
     embeddings_2d: list[EmbeddingPointDTO]
     epoch_snapshots: list[EpochSnapshotDTO]
     logq_ab: LogQComparisonResponse | None
@@ -154,28 +155,15 @@ class _RuntimeContainer:
         return self.pca.transform_one(vec)
 
     def list_live_sample_users(self) -> list[UserSummaryDTO]:
-        """Return sample users hydrated with the latest Redis/PostgreSQL features."""
-        user_ids = [u.user_id for u in self.sample_users]
-        cached = self.feature_store.get_many_user_features(user_ids)
-        missing_ids = [uid for uid in user_ids if uid not in cached]
-        persisted = (
-            {u.user_id: u for u in self.user_repo.get_by_ids(missing_ids)} if missing_ids else {}
-        )
-
-        live: list[UserSummaryDTO] = []
-        for fallback in self.sample_users:
-            user = cached.get(fallback.user_id) or persisted.get(fallback.user_id)
-            if user is not None:
-                live.append(
-                    UserSummaryDTO(
-                        user_id=user.user_id,
-                        avg_ticket=user.avg_ticket,
-                        preferred_cuisine=user.preferred_cuisine,
-                    )
-                )
-            else:
-                live.append(fallback)
-        return live
+        """Map live hydrated domain users from SampleUserService to API DTOs."""
+        return [
+            UserSummaryDTO(
+                user_id=u.user_id,
+                avg_ticket=u.avg_ticket,
+                preferred_cuisine=u.preferred_cuisine,
+            )
+            for u in self.sample_user_service.list_live_users()
+        ]
 
 
 def _to_epoch_dtos(snapshots: list[EpochSnapshot]) -> list[EpochSnapshotDTO]:
@@ -312,14 +300,11 @@ def _bootstrap_runtime() -> _RuntimeContainer:
         order_repo=order_repo,
         feature_store=feature_store,
     )
-    sample_users = [
-        UserSummaryDTO(
-            user_id=u.user_id,
-            avg_ticket=u.avg_ticket,
-            preferred_cuisine=u.preferred_cuisine,
-        )
-        for u in bundle.users[:25]
-    ]
+    sample_user_service = SampleUserService(
+        feature_store=feature_store,
+        user_repo=user_repo,
+        fallback_users=bundle.users[:25],
+    )
     embeddings_2d, pca = fit_pca_2d(bundle.restaurants, item_vectors)
     return _RuntimeContainer(
         service=service,
@@ -328,8 +313,8 @@ def _bootstrap_runtime() -> _RuntimeContainer:
         ranker=ranker,
         user_repo=user_repo,
         feature_store=feature_store,
+        sample_user_service=sample_user_service,
         pca=pca,
-        sample_users=sample_users,
         embeddings_2d=embeddings_2d,
         epoch_snapshots=epoch_snapshots_dto,
         logq_ab=logq_ab_dto,
