@@ -3,6 +3,7 @@
 from typing import cast
 
 from fastapi.testclient import TestClient
+from redis.exceptions import ConnectionError as RedisConnectionError
 
 from food_recsys.api.app import create_app
 from food_recsys.api.main import _LocalDictRedis, _RuntimeContainer
@@ -90,3 +91,73 @@ def test_get_users_reflects_updated_avg_ticket_after_order() -> None:
     assert users[0]["user_id"] == "u_sync_1"
     assert users[0]["avg_ticket"] == 80.0
     assert users[0]["preferred_cuisine"] == "japanese"
+
+
+class _UnavailableRedisClient:
+    """Stub Redis client simulating a complete Redis outage."""
+
+    def set(self, name: str, value: str, ex: int | None = None) -> object:
+        raise RedisConnectionError("redis unavailable")
+
+    def get(self, name: str) -> str | bytes | None:
+        raise RedisConnectionError("redis unavailable")
+
+
+def test_get_users_falls_back_to_repo_and_startup_sample_on_redis_outage() -> None:
+    """Given an unavailable Redis, GET /users falls back to repo, then startup sample."""
+    engine = create_db_engine("sqlite:///:memory:")
+    init_schema(engine)
+    user_repo = PostgresUserRepository(engine)
+    order_repo = PostgresOrderRepository(engine)
+    feature_store = RedisFeatureStore(client=_UnavailableRedisClient())
+
+    persisted_user = User(user_id="u_db_1", avg_ticket=95.0, preferred_cuisine="brazilian")
+    user_repo.upsert_many([persisted_user])
+
+    order_service = OrderService(order_repo=order_repo, feature_store=feature_store)
+    container = _RuntimeContainer(
+        service=cast(RecommendService, None),
+        order_service=order_service,
+        query_encoder=cast(PyTorchUserQueryEncoder, None),
+        ranker=None,
+        user_repo=user_repo,
+        feature_store=feature_store,
+        pca=None,
+        sample_users=[
+            UserSummaryDTO(
+                user_id="u_db_1",
+                avg_ticket=30.0,
+                preferred_cuisine="pizza",
+            ),
+            UserSummaryDTO(
+                user_id="u_startup_only",
+                avg_ticket=42.5,
+                preferred_cuisine="mexican",
+            ),
+        ],
+        embeddings_2d=[],
+        epoch_snapshots=[],
+        logq_ab=None,
+    )
+
+    app = create_app(
+        service_provider=lambda: container.service,
+        users_provider=container.list_live_sample_users,
+        order_service_provider=lambda: container.order_service,
+    )
+    client = TestClient(app)
+
+    resp = client.get("/users")
+    assert resp.status_code == 200
+    users = resp.json()
+    assert len(users) == 2
+
+    # u_db_1 hydrated from PostgreSQL/SQLite repository despite Redis outage
+    assert users[0]["user_id"] == "u_db_1"
+    assert users[0]["avg_ticket"] == 95.0
+    assert users[0]["preferred_cuisine"] == "brazilian"
+
+    # u_startup_only not in Redis or DB -> falls back to startup sample
+    assert users[1]["user_id"] == "u_startup_only"
+    assert users[1]["avg_ticket"] == 42.5
+    assert users[1]["preferred_cuisine"] == "mexican"
