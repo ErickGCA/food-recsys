@@ -16,7 +16,7 @@ What parameter, endpoint, or failure mode should the learner manipulate to see t
 ## Backend / Contract Impact
 
 - Does this require a new endpoint or field in `food-recsys`?
-- Does it affect the common track contract in `food-recsys-lab`?
+- Does it affect the common track contract in `under-the-hood`?
 
 ## Verification Criteria
 
