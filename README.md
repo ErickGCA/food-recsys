@@ -2,7 +2,7 @@
 
 > Read this in [Portuguese (Portugues do Brasil)](README.pt-BR.md).
 
-**Food RecSys** is the backend track for **Recommendation Systems** inside the [**Under the Hood**](https://github.com/ErickGCA/food-recsys-lab) interactive learning lab.
+**Food RecSys** is the backend track for **Recommendation Systems** inside the [**Under the Hood**](https://github.com/ErickGCA/under-the-hood) interactive learning lab.
 
 ## What You Get as a Learner
 
@@ -12,9 +12,9 @@ Instead of reading static diagrams about how modern recommendation engines work,
 - **Real Infrastructure Loop:** **PostgreSQL 16** (catalog, orders, Alembic migrations), **Redis 7** (version-safe online feature store with Lua monotonicity, graceful fallback, and Redis Streams async ingestion with a Dead Letter Queue), and **FastAPI** with Prometheus metrics.
 - **Inspection & Learning Endpoints:** Inspect every stage of the recommendation funnel (`POST /inspect/funnel`), scrub through 2D PCA embeddings across training epochs (`GET /inspect/epochs`), compare LogQ ON vs. OFF (`GET /inspect/logq-ab`), evict Redis cache entries live (`DELETE /cache/users/{user_id}`), and trigger real-time feature updates via idempotent orders (`POST /orders`).
 
-Use the interactive React frontend in [**`food-recsys-lab`**](https://github.com/ErickGCA/food-recsys-lab) to explore these endpoints visually with guided learning tracks, Funnel X-Ray, 2D Embedding Space, Training Time Machine, and LogQ A/B experiments.
+Use the interactive React frontend in [**`under-the-hood`**](https://github.com/ErickGCA/under-the-hood) to explore these endpoints visually with guided learning tracks, Funnel X-Ray, 2D Embedding Space, Training Time Machine, and LogQ A/B experiments.
 
-![Under the Hood - Funnel X-Ray](https://raw.githubusercontent.com/ErickGCA/food-recsys-lab/main/docs/assets/funnel-playground.png)
+![Under the Hood - Funnel X-Ray](https://raw.githubusercontent.com/ErickGCA/under-the-hood/main/docs/assets/funnel-playground.png)
 
 ---
 
@@ -24,7 +24,7 @@ Use the interactive React frontend in [**`food-recsys-lab`**](https://github.com
 - [**Architecture Decision Records (`docs/adr/`)**](docs/adr/): Seven ADRs covering Two-Tower + FAISS, Storage/Redis, Stage-2 Ranking, Order Feedback, Production Ingestion, Redis Streams, and Anti-Leakage ML Rigor.
 - [**Experiment Log (`docs/milestones.md`)**](docs/milestones.md): Chronological record of all 13 stages and offline benchmarks.
 - [**Dataset Mapping Note (`docs/dataset-mapping.md`)**](docs/dataset-mapping.md): How Instacart grocery data maps onto the restaurant domain and what that limits.
-- [**Hub Frontend Repository (`food-recsys-lab`)**](https://github.com/ErickGCA/food-recsys-lab): Interactive visual lab and guided lessons.
+- [**Hub Frontend Repository (`under-the-hood`)**](https://github.com/ErickGCA/under-the-hood): Interactive visual lab and guided lessons.
 
 ---
 
@@ -54,7 +54,7 @@ uv run uvicorn food_recsys.api.main:app --reload
 
 - **Swagger UI:** `http://localhost:8000/docs`
 - **Prometheus Metrics:** `http://localhost:8000/metrics`
-- **Visual Learning Lab:** Run [`food-recsys-lab`](https://github.com/ErickGCA/food-recsys-lab) on `http://localhost:5173` pointed at `http://localhost:8000`.
+- **Visual Learning Lab:** Run [`under-the-hood`](https://github.com/ErickGCA/under-the-hood) on `http://localhost:5173` pointed at `http://localhost:8000`.
 
 ### 3. Full stack with PostgreSQL 16 + Redis 7 (Podman / Docker)
 
